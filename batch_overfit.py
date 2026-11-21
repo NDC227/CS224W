@@ -141,20 +141,21 @@ def parse_args():
     parser.add_argument("--num_batch", type=int, default=2, help="Number of fixed batches to overfit on.")
     parser.add_argument("--batch_size", type=int, default=1)
     parser.add_argument("--batch_idx", type=int, default=0, help="Index of sample/batch to overfit on.")
+    parser.add_argument("--hidden_dim", type=int, default=256)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight_decay", type=float, default=0.0, help="Default 0.0 for overfitting checks.")
     parser.add_argument("--log_every", type=int, default=10)
     return parser.parse_args()
 
 
-def build_model(args, time_steps, in_channels, pos_dim, device):
+def build_model(args, time_steps, in_channels, hidden_dim, pos_dim, device):
     is_aux_model = False
 
     if args.model_type == "baseline":
         model = BaselineSeismicGNN(
             in_channels=in_channels,
             time_steps=time_steps,
-            hidden_dim=256,
+            hidden_dim=hidden_dim,
             pos_dim=pos_dim,
         ).to(device)
         save_path = "trained_models/overfit_baseline_model.pth"
@@ -162,32 +163,32 @@ def build_model(args, time_steps, in_channels, pos_dim, device):
         model = BaselineSeismicGNNWithAux(
             in_channels=in_channels,
             time_steps=time_steps,
-            hidden_dim=256,
+            hidden_dim=hidden_dim,
             pos_dim=pos_dim,
         ).to(device)
         save_path = "trained_models/overfit_baseline_aux_model.pth"
         is_aux_model = True
     elif args.model_type == "star_only":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
-        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=256)
+        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
+        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=hidden_dim)
         model = STAREncoderSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
         save_path = "trained_models/overfit_star_only_model.pth"
     elif args.model_type == "gno_only":
-        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
+        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
         decoder = GNO_Decoder(
             in_channels=in_channels,
             time_steps=time_steps,
-            hidden_dim=256,
+            hidden_dim=hidden_dim,
             pos_dim=pos_dim,
         )
         model = GNOSeismicGNN(encoder, decoder).to(device)
         save_path = "trained_models/overfit_gno_only_model.pth"
     elif args.model_type == "star_gno":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
+        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
         decoder = GNO_Decoder(
             in_channels=in_channels,
             time_steps=time_steps,
-            hidden_dim=256,
+            hidden_dim=hidden_dim,
             pos_dim=pos_dim,
         )
         model = STAREncoderGNOSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
@@ -229,7 +230,7 @@ def main():
 
     # 2. Instantiate model, optimizer, and criterion
     model, model_save_path, is_aux_model = build_model(
-        args, time_steps, in_channels, pos_dim, device
+        args, time_steps, in_channels, args.hidden_dim, pos_dim, device
     )
     optimizer = Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion = ReconstructionLoss(
@@ -267,6 +268,6 @@ def main():
     print(f"--> Saved best overfit checkpoint (loss={best_loss:.6f}) to {model_save_path}")
 
 # python batch_overfit.py --model_type baseline --epochs 200 --lr 1e-3
-# python batch_overfit.py --model_type star_only --epochs 200 --lr 1e-3 --num_batch 4 --batch_size 2
+# python batch_overfit.py --model_type star_only --epochs 200 --lr 1e-3 --num_batch 4 --batch_size 2 --hidden_dim 512
 if __name__ == "__main__":
     main()

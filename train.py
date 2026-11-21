@@ -2,6 +2,7 @@ import argparse
 import torch
 import torch.nn.functional as F
 from torch_geometric.loader import DataLoader
+from torch.optim.lr_scheduler import CosineAnnealingLR, ReduceLROnPlateau
 from torch.optim import Adam
 from tqdm import tqdm
 
@@ -101,6 +102,9 @@ def train_epoch(model, loader, optimizer, criterion, device, is_aux_model=False)
         loss = _compute_batch_loss(pred, batch, criterion, is_aux_model=is_aux_model)
 
         loss.backward()
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            model.parameters(), max_norm=1
+        )
         optimizer.step()
 
         total_loss += loss.item() * batch.num_graphs
@@ -111,7 +115,9 @@ def train_epoch(model, loader, optimizer, criterion, device, is_aux_model=False)
 def evaluate(model, loader, criterion, device, is_aux_model=False):
     """Evaluates the model on validation or test sets without gradient updates."""
     model.eval()
-    total_loss = 0.0
+    total_time_loss = 0
+    total_freq_loss = 0
+    total_env_loss = 0
 
     with torch.no_grad():
         for batch in loader:
@@ -120,11 +126,20 @@ def evaluate(model, loader, criterion, device, is_aux_model=False):
             pred = model(
                 batch.x, batch.pos, batch.edge_index, batch.mask_channel, batch=batch.batch
             )
-            loss = _compute_batch_loss(pred, batch, criterion, is_aux_model=is_aux_model)
 
-            total_loss += loss.item() * batch.num_graphs
+            true_targets = batch.y.view(pred.shape)
+            if pred.ndim == 2:
+                pred = pred.unsqueeze(0)
+            if true_targets.ndim == 2:
+                true_targets = true_targets.unsqueeze(0)
+            # print("shapes", pred.shape, true_targets.shape)
+            time_loss, freq_loss, env_loss = criterion.calc_loss_components(pred, true_targets)
 
-    return total_loss / len(loader.dataset)
+            total_time_loss += time_loss.item()
+            total_freq_loss += freq_loss.item()
+            total_env_loss += env_loss.item()
+
+    return total_time_loss / len(loader.dataset), total_freq_loss / len(loader.dataset), total_env_loss / len(loader.dataset)
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Unified Seismic Wavefield Reconstruction Training")
@@ -133,18 +148,11 @@ def parse_args():
                         choices=["baseline", "baseline_aux", "star_only", "gno_only", "star_gno", "experimental"],
                         default="baseline",
                         help="Select whether to train the baseline, baseline with aux heads, or experimental model.")
-    parser.add_argument("--epochs", 
-                        type=int, 
-                        default=20)
-    parser.add_argument("--batch_size", 
-                        type=int, 
-                        default=1)
-    parser.add_argument("--lr", 
-                        type=float, 
-                        default=1e-3)
-    parser.add_argument("--weight_decay",
-                        type=float,
-                        default=0.0)
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--hidden_dim", type=int, default=256)
+    parser.add_argument("--batch_size", type=int, default=1)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight_decay", type=float, default=0.0)
     return parser.parse_args()
 
 def main():
@@ -162,41 +170,42 @@ def main():
     sample_data = train_data[0]
     time_steps = sample_data.x.size(1)
     in_channels = sample_data.x.size(2)
+    hidden_dim = args.hidden_dim
     pos_dim = sample_data.pos.size(-1) if hasattr(sample_data, "pos") and sample_data.pos is not None else 3
     
     is_aux_model = False
     
     # 2. Dynamically Instantiate Model based on argument
     if args.model_type == "baseline":
-        model = BaselineSeismicGNN(in_channels=in_channels, time_steps=time_steps, hidden_dim=256, pos_dim=pos_dim).to(device)
+        model = BaselineSeismicGNN(in_channels=in_channels, time_steps=time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim).to(device)
         model_save_path = "trained_models/baseline_model.pth"
     elif args.model_type == "baseline_aux":
-        model = BaselineSeismicGNNWithAux(in_channels=in_channels, time_steps=time_steps, hidden_dim=256, pos_dim=pos_dim).to(device)
+        model = BaselineSeismicGNNWithAux(in_channels=in_channels, time_steps=time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim).to(device)
         model_save_path = "trained_models/baseline_aux_model.pth"
         is_aux_model = True
     elif args.model_type == "star_only":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
-        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=256)
+        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
+        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=hidden_dim)
         model = STAREncoderSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
         model_save_path = "trained_models/star_only_model.pth"
     elif args.model_type == "gno_only":
-        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
+        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
         decoder = GNO_Decoder(
                     in_channels=in_channels,
                     time_steps=time_steps,
-                    hidden_dim=256,
+                    hidden_dim=hidden_dim,
                     pos_dim=pos_dim,
                 )
         model = GNOSeismicGNN(encoder, decoder)
         model_save_path = "trained_models/gno_only_model.pth"
     elif args.model_type == "star_gno":
         encoder = STAREncoder(
-            in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim
+            in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim
         )
         decoder = GNO_Decoder(
             in_channels=in_channels,
             time_steps=time_steps,
-            hidden_dim=256,
+            hidden_dim=hidden_dim,
             pos_dim=pos_dim,
         )
         model = STAREncoderGNOSeismicGNN(
@@ -209,8 +218,12 @@ def main():
         raise ValueError(f"Unknown model type: {args.model_type}")
         
     optimizer = Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
+    # scheduler = ReduceLROnPlateau(
+    #     optimizer, mode="min", factor=0.5, patience=5, min_lr=1e-6
+    # )
     criterion = ReconstructionLoss(time_weight=1.0,
-                                   spectral_weight=0.2,
+                                   spectral_weight=0.5,
                                    envelope_weight=1.0,
                                    n_fft=256,
                                    hop_length=64)
@@ -219,9 +232,17 @@ def main():
     best_val_loss = float('inf')
     for epoch in range(1, args.epochs + 1):
         train_loss = train_epoch(model, train_loader, optimizer, criterion, device, is_aux_model=is_aux_model)
-        val_loss = evaluate(model, val_loader, criterion, device, is_aux_model=is_aux_model)
+        time_loss, freq_loss, env_loss = evaluate(model, val_loader, criterion, device, is_aux_model=is_aux_model)
+        val_loss = sum([time_loss, freq_loss, env_loss])
+
+        scheduler.step() # For CosineAnnealingLR
+        # current_lr = scheduler.get_last_lr()[0]
+        # print(current_lr)
+
+        # scheduler.step(val_loss) # For ReduceLROnPlateau
         
-        print(f"Epoch {epoch:02d}/{args.epochs:02d} | Train Loss: {train_loss:.6f} | Val Loss: {val_loss:.6f}")
+        print(f"""Epoch {epoch:02d}/{args.epochs:02d} | Train Loss: {train_loss:.6f} 
+Val Time Loss: {time_loss:.6f} | Val Freq Loss: {freq_loss:.6f} | Val Env Loss: {env_loss:.6f}""")
         
         if val_loss < best_val_loss:
             best_val_loss = val_loss
@@ -229,7 +250,7 @@ def main():
             print(f"  --> Saved new best checkpoint to {model_save_path}")
 
 # python train.py --model_type baseline --epochs 20 --lr 1e-3
-# python train.py --model_type star_only --epochs 20 --lr 1e-3 --weight_decay 0.0 --batch_size 2
+# python train.py --model_type star_only --epochs 200 --lr 1e-3 --weight_decay 0.0 --batch_size 2
 # python train.py --model_type gno_only --epochs 20
 # python train.py --model_type star_gno --epochs 20
 # python train.py --model_type baseline_aux --epochs 20
