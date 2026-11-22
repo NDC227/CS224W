@@ -1,6 +1,7 @@
 import argparse
 import os
 import torch
+from torch.optim.lr_scheduler import CosineAnnealingLR
 import torch.nn.functional as F
 from torch_geometric.loader import DataLoader
 from torch.optim import Adam
@@ -198,6 +199,9 @@ def build_model(args, time_steps, in_channels, hidden_dim, pos_dim, device):
     else:
         raise ValueError(f"Unknown model type: {args.model_type}")
 
+    print("encoder num params", sum(p.numel() for p in encoder.parameters()))
+    print("decoder num params", sum(p.numel() for p in decoder.parameters()))
+
     return model, save_path, is_aux_model
 
 
@@ -240,6 +244,7 @@ def main():
         n_fft=256,
         hop_length=64,
     )
+    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
 
     # 3. Multi-batch overfitting loop
     best_loss = float("inf")
@@ -250,6 +255,8 @@ def main():
                 model, batch, optimizer, criterion, is_aux_model=is_aux_model
             )
         avg_loss = epoch_loss / len(fixed_batches)
+
+        scheduler.step()
 
         if epoch == 1 or epoch % args.log_every == 0 or epoch == args.epochs:
             print(

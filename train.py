@@ -216,7 +216,10 @@ def main():
         pass
     else:
         raise ValueError(f"Unknown model type: {args.model_type}")
-        
+
+    print("encoder num params", sum(p.numel() for p in encoder.parameters()))
+    print("decoder num params", sum(p.numel() for p in decoder.parameters()))
+    
     optimizer = Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
     # scheduler = ReduceLROnPlateau(

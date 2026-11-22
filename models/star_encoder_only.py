@@ -10,38 +10,53 @@ class STAREncoder(nn.Module):
     Adapted STAR (Spatio-Temporal Graph Transformer) Encoder for Seismic Waves.
     Outputs latent node representations of shape (N, hidden_dim) to match the baseline encoder.
     """
-    def __init__(self, in_channels=3, time_steps=None, hidden_dim=64, pos_dim=3, dropout_prob=0.1):
+    def __init__(self, in_channels=3, time_steps=None, hidden_dim=64, pos_dim=3, dropout_prob=0.1,
+                 spatial_num_layers=2, spatial_num_heads=8, spatial_num_hidden=[64, 64], spatial_attn_num_hidden=2048,
+                 temporal_num_layers=1, temporal_num_heads=8, temporal_num_hidden=[32, 64, 16]):
         super(STAREncoder, self).__init__()
         self.hidden_dim = hidden_dim
         self.dropout_prob = dropout_prob
+
+        spatial_num_layers = 4 # originally 2
+        spatial_num_heads = 8
+        spatial_num_hidden = [hidden_dim, hidden_dim]
+        spatial_attn_num_hidden = 2048
+        temporal_num_layers = 3 # originally 1
+        temporal_num_heads = 8
+        temporal_num_hidden = [hidden_dim, hidden_dim // 2, hidden_dim // 4]
         
         # 1. Temporal feature extractor for high-frequency waveforms + mask channel
         # Projects input (in_channels + 1) to hidden_dim
-        self.temporal_tcn = nn.Sequential(
-            nn.Conv1d(in_channels=in_channels + 1, out_channels=32, kernel_size=7, stride=2, padding=3),
-            nn.ReLU(),
-            nn.Conv1d(32, hidden_dim, kernel_size=5, stride=2, padding=2),
-            nn.ReLU(),
-            nn.AdaptiveAvgPool1d(16) # Compresses time dimension into fixed temporal features
-        )
+        temporal_embedder_layers = [nn.Conv1d(in_channels=in_channels + 1, 
+                                              out_channels=temporal_num_hidden[0], 
+                                              kernel_size=7, 
+                                              stride=2, 
+                                              padding=3)]
+        for i in range(1, len(temporal_embedder_layers) - 1):
+            temporal_embedder_layers.extend([nn.ReLU(), nn.Conv1d(temporal_num_hidden[i-1], 
+                                                                  temporal_num_hidden[i], 
+                                                                  kernel_size=5, 
+                                                                  stride=2, 
+                                                                  padding=2)])
+        temporal_embedder_layers.extend([nn.ReLU(), nn.AdaptiveAvgPool1d(temporal_num_hidden[-1])])
+        self.temporal_tcn = nn.Sequential(*temporal_embedder_layers)
         
         # 2. Static spatial attribute embedder (coordinates, V_s30, etc.)
-        self.spatial_embedder = nn.Sequential(
-            nn.Linear(pos_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim)
-        )
+        spatial_embedder_layers = [nn.Linear(pos_dim, spatial_num_hidden[0])]
+        for i in range(1, len(spatial_num_hidden)):
+            spatial_embedder_layers.extend([nn.ReLU(), nn.Linear(spatial_num_hidden[i-1], spatial_num_hidden[i])])
+        self.spatial_embedder = nn.Sequential(*spatial_embedder_layers)
         
         # 3. STAR Dual-Encoder Transformer Backbone
-        self.temporal_encoder_layer = TransformerEncoderLayer(d_model=hidden_dim, nhead=8, dropout=dropout_prob)
-        
+        self.temporal_encoder_layer = TransformerEncoderLayer(d_model=hidden_dim, nhead=temporal_num_heads, dropout=dropout_prob)
+
         # Note: TransformerModel refers to your custom or imported STAR spatial attention module
         # Ensure it accepts and outputs hidden_dim (ninp)
-        self.spatial_encoder_1 = TransformerModel(ninp=hidden_dim, nhead=8, nhid=2048, nlayers=2, dropout=dropout_prob)
-        self.spatial_encoder_2 = TransformerModel(ninp=hidden_dim, nhead=8, nhid=2048, nlayers=2, dropout=dropout_prob)
+        self.spatial_encoder_1 = TransformerModel(ninp=hidden_dim, nhead=spatial_num_heads, nhid=spatial_attn_num_hidden, nlayers=spatial_num_layers, dropout=dropout_prob)
+        self.spatial_encoder_2 = TransformerModel(ninp=hidden_dim, nhead=spatial_num_heads, nhid=spatial_attn_num_hidden, nlayers=spatial_num_layers, dropout=dropout_prob)
         
-        self.temporal_encoder_1 = TransformerEncoder(self.temporal_encoder_layer, 1)
-        self.temporal_encoder_2 = TransformerEncoder(self.temporal_encoder_layer, 1)
+        self.temporal_encoder_1 = TransformerEncoder(self.temporal_encoder_layer, num_layers=temporal_num_layers)
+        self.temporal_encoder_2 = TransformerEncoder(self.temporal_encoder_layer, num_layers=temporal_num_layers)
         
         # 4. Fusion and Refinement layers matching hidden_dim
         self.fusion_layer = nn.Linear(hidden_dim * 2, hidden_dim)
