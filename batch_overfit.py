@@ -7,19 +7,7 @@ from torch_geometric.loader import DataLoader
 from torch.optim import Adam
 
 # Import architectures and custom loss function
-from models.baseline_model import (
-    BaselineEncoder,
-    BaselineDecoder,
-    BaselineConvDecoder,
-    BaselineSeismicGNN,
-    BaselineSeismicGNNWithAux,
-)
-from models.gno import GNO_Decoder, GNOSeismicGNN
-from models.star_encoder_only import (
-    STAREncoder,
-    STAREncoderGNOSeismicGNN,
-    STAREncoderSeismicGNN,
-)
+from utils import build_model
 from loss_functions.reconstruction_loss import ReconstructionLoss
 
 def get_target_indices(mask_channel):
@@ -117,7 +105,17 @@ def overfit_step(model, fixed_batch, optimizer, criterion, is_aux_model=False):
 
     optimizer.step()
 
-    return loss.item()
+    if is_aux_model:
+        pred = pred['waveform']
+
+    true_targets = fixed_batch.y.view(pred.shape)
+    if pred.ndim == 2:
+        pred = pred.unsqueeze(0)
+    if true_targets.ndim == 2:
+        true_targets = true_targets.unsqueeze(0)
+    time_loss, freq_loss, env_loss = criterion.calc_loss_components(pred, true_targets)
+
+    return loss.item(), time_loss.item(), freq_loss.item(), env_loss.item()
 
 
 def parse_args():
@@ -129,7 +127,6 @@ def parse_args():
         type=str,
         choices=[
             "baseline",
-            "baseline_aux",
             "star_only",
             "gno_only",
             "star_gno",
@@ -138,6 +135,7 @@ def parse_args():
         default="star_only",
         help="Model architecture to overfit on a single batch.",
     )
+    parser.add_argument("--use_aux", action="store_true", default=False)
     parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--num_batch", type=int, default=2, help="Number of fixed batches to overfit on.")
     parser.add_argument("--batch_size", type=int, default=1)
@@ -147,62 +145,6 @@ def parse_args():
     parser.add_argument("--weight_decay", type=float, default=0.0, help="Default 0.0 for overfitting checks.")
     parser.add_argument("--log_every", type=int, default=10)
     return parser.parse_args()
-
-
-def build_model(args, time_steps, in_channels, hidden_dim, pos_dim, device):
-    is_aux_model = False
-
-    if args.model_type == "baseline":
-        model = BaselineSeismicGNN(
-            in_channels=in_channels,
-            time_steps=time_steps,
-            hidden_dim=hidden_dim,
-            pos_dim=pos_dim,
-        ).to(device)
-        save_path = "trained_models/overfit_baseline_model.pth"
-    elif args.model_type == "baseline_aux":
-        model = BaselineSeismicGNNWithAux(
-            in_channels=in_channels,
-            time_steps=time_steps,
-            hidden_dim=hidden_dim,
-            pos_dim=pos_dim,
-        ).to(device)
-        save_path = "trained_models/overfit_baseline_aux_model.pth"
-        is_aux_model = True
-    elif args.model_type == "star_only":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
-        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=hidden_dim)
-        model = STAREncoderSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
-        save_path = "trained_models/overfit_star_only_model.pth"
-    elif args.model_type == "gno_only":
-        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
-        decoder = GNO_Decoder(
-            in_channels=in_channels,
-            time_steps=time_steps,
-            hidden_dim=hidden_dim,
-            pos_dim=pos_dim,
-        )
-        model = GNOSeismicGNN(encoder, decoder).to(device)
-        save_path = "trained_models/overfit_gno_only_model.pth"
-    elif args.model_type == "star_gno":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
-        decoder = GNO_Decoder(
-            in_channels=in_channels,
-            time_steps=time_steps,
-            hidden_dim=hidden_dim,
-            pos_dim=pos_dim,
-        )
-        model = STAREncoderGNOSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
-        save_path = "trained_models/overfit_star_gno_model.pth"
-    elif args.model_type == "experimental":
-        raise NotImplementedError("Experimental model is not defined yet.")
-    else:
-        raise ValueError(f"Unknown model type: {args.model_type}")
-
-    print("encoder num params", sum(p.numel() for p in encoder.parameters()))
-    print("decoder num params", sum(p.numel() for p in decoder.parameters()))
-
-    return model, save_path, is_aux_model
 
 
 def main():
@@ -239,29 +181,51 @@ def main():
     optimizer = Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion = ReconstructionLoss(
         time_weight=1.0,
-        spectral_weight=0.2,
+        spectral_weight=0.1,
         envelope_weight=1.0,
         n_fft=256,
         hop_length=64,
     )
-    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
+    criterion_2 = ReconstructionLoss(
+            time_weight=1.0,
+            spectral_weight=0.01,
+            envelope_weight=1.0,
+            n_fft=256,
+            hop_length=64,
+        )
+    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-5)
 
     # 3. Multi-batch overfitting loop
     best_loss = float("inf")
     for epoch in range(1, args.epochs + 1):
+        if epoch == args.epochs // 8:
+            criterion = criterion_2
         epoch_loss = 0.0
+        epoch_time_loss = 0
+        epoch_freq_loss = 0
+        epoch_env_loss = 0
         for batch in fixed_batches:
-            epoch_loss += overfit_step(
+            loss, time_loss, freq_loss, env_loss = overfit_step(
                 model, batch, optimizer, criterion, is_aux_model=is_aux_model
             )
+            epoch_loss += loss
+            epoch_time_loss += time_loss
+            epoch_freq_loss += freq_loss
+            epoch_env_loss += env_loss
         avg_loss = epoch_loss / len(fixed_batches)
+        avg_time_loss = epoch_time_loss / len(fixed_batches)
+        avg_freq_loss = epoch_freq_loss / len(fixed_batches)
+        avg_env_loss = epoch_env_loss / len(fixed_batches)
 
         scheduler.step()
 
         if epoch == 1 or epoch % args.log_every == 0 or epoch == args.epochs:
             print(
                 f"Epoch {epoch:03d}/{args.epochs:03d} | "
-                f"{len(fixed_batches)}-Batch Avg Loss: {avg_loss:.6f}"
+                f"{len(fixed_batches)}-Batch Avg Loss: {avg_loss:.4f} | "
+                f"{len(fixed_batches)}-Batch Avg Time Loss: {avg_time_loss:.4f} | "
+                f"{len(fixed_batches)}-Batch Avg Freq Loss: {avg_freq_loss:.4f} | "
+                f"{len(fixed_batches)}-Batch Avg Env Loss: {avg_env_loss:.4f} "
             )
 
         if avg_loss < best_loss:
@@ -275,6 +239,7 @@ def main():
     print(f"--> Saved best overfit checkpoint (loss={best_loss:.6f}) to {model_save_path}")
 
 # python batch_overfit.py --model_type baseline --epochs 200 --lr 1e-3
-# python batch_overfit.py --model_type star_only --epochs 200 --lr 1e-3 --num_batch 4 --batch_size 2 --hidden_dim 512
+# python batch_overfit.py --model_type star_only --epochs 200 --lr 1e-3 --num_batch 4 --batch_size 2 --hidden_dim 256
+# python batch_overfit.py --model_type star_only --epochs 800 --lr 3e-4 --num_batch 2 --batch_size 8 --hidden_dim 256
 if __name__ == "__main__":
     main()

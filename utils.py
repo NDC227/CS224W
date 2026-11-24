@@ -1,4 +1,13 @@
 import torch
+from models.baseline_model import (
+    BaselineEncoder,
+    BaselineConvDecoder
+)
+from models.seismic_gnn import SeismicGNN
+from models.gno import GNO_Decoder
+from models.star_encoder_only import (
+    STAREncoder
+)
 
 def normalize_data(data, eps=1e-8):
     """
@@ -47,3 +56,45 @@ def apply_node_masking(data, mask_ratio=0.25):
     mask_channel = (~target_mask).float().unsqueeze(-1)  # Shape: (N, 1)
     
     return x_masked, target_mask, mask_channel
+
+def build_model(args, time_steps, in_channels, hidden_dim, pos_dim, device):
+    is_aux_model = args.use_aux
+    aux_extension = "aux_" if is_aux_model else ""
+
+    if args.model_type == "baseline":
+        encoder = BaselineEncoder(in_channels=in_channels,
+                                  time_steps=time_steps,
+                                  hidden_dim=hidden_dim,
+                                  pos_dim=pos_dim)
+        decoder = BaselineConvDecoder(in_channels=in_channels,
+                                      time_steps=time_steps,
+                                      hidden_dim=hidden_dim)
+    elif args.model_type == "star_only":
+        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
+        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=hidden_dim) 
+    elif args.model_type == "gno_only":
+        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
+        decoder = GNO_Decoder(
+            in_channels=in_channels,
+            time_steps=time_steps,
+            hidden_dim=hidden_dim,
+            pos_dim=pos_dim,
+        )
+    elif args.model_type == "star_gno":
+        encoder = STAREncoder(in_channels, time_steps, hidden_dim=hidden_dim, pos_dim=pos_dim)
+        decoder = GNO_Decoder(
+            in_channels=in_channels,
+            time_steps=time_steps,
+            hidden_dim=hidden_dim,
+            pos_dim=pos_dim,
+        )
+    else:
+        raise ValueError(f"Unknown model type: {args.model_type}")
+    model = SeismicGNN(encoder, decoder, aux_heads=is_aux_model).to(device)
+    save_path = f"trained_models/overfit_{args.model_type}_{aux_extension}model.pth"
+
+    print("encoder num params", sum(p.numel() for p in encoder.parameters()))
+    print("decoder num params", sum(p.numel() for p in decoder.parameters()))
+    print("total num params", sum(p.numel() for p in model.parameters()))
+
+    return model, save_path, is_aux_model

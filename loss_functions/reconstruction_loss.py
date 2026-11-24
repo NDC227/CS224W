@@ -31,17 +31,14 @@ class ReconstructionLoss(nn.Module):
         log_mag_true = torch.log(mag_true + 1e-5)
         spectral_loss = F.l1_loss(log_mag_pred, log_mag_true)
 
-        # 3. Optional Amplitude Envelope Loss (combats energy collapse/attenuation)
-        if self.envelope_weight > 0.0:
-            kernel_size = 33
-            pad = kernel_size // 2
-            
-            pred_env = F.avg_pool1d(torch.abs(pred_flat).unsqueeze(1), kernel_size=kernel_size, stride=1, padding=pad).squeeze(1)
-            true_env = F.avg_pool1d(torch.abs(true_flat).unsqueeze(1), kernel_size=kernel_size, stride=1, padding=pad).squeeze(1)
-            
-            env_loss = F.l1_loss(pred_env, true_env)
-        else:
-            env_loss = torch.Tensor([0])
+        # 3. Amplitude Envelope Loss (combats energy collapse/attenuation)
+        kernel_size = 33
+        pad = kernel_size // 2
+        
+        pred_env = F.avg_pool1d(torch.abs(pred_flat).unsqueeze(1), kernel_size=kernel_size, stride=1, padding=pad).squeeze(1)
+        true_env = F.avg_pool1d(torch.abs(true_flat).unsqueeze(1), kernel_size=kernel_size, stride=1, padding=pad).squeeze(1)
+        
+        env_loss = F.l1_loss(pred_env, true_env)
 
         return time_loss, spectral_loss, env_loss
 

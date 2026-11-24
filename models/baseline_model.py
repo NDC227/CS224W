@@ -143,6 +143,12 @@ class BaselineConvDecoder(nn.Module):
             nn.Conv1d(32, in_channels, kernel_size=3, padding=1),
         )
 
+        self.refine = nn.Sequential(
+            nn.Conv1d(in_channels, 32, kernel_size=5, padding=2),
+            nn.GELU(),
+            nn.Conv1d(32, in_channels, kernel_size=3, padding=1),
+        )
+
     def forward(self, h, mask_channel):
         T, C = self.time_steps, self.in_channels
 
@@ -165,78 +171,11 @@ class BaselineConvDecoder(nn.Module):
         elif x.size(-1) < T:
             x = nn.functional.pad(x, (0, T - x.size(-1)))
 
+        # Residual local refinement
+        x = x + 0.5 * self.refine(x)
+
         out = x.transpose(1, 2)  # (num_targets, T, C)
         if out.size(0) == 1:
             out = out.squeeze(0)  # (T, C)
 
         return out
-
-class BaselineSeismicGNN(nn.Module):
-    """
-    Wrapper class combining the Baseline Encoder and Decoder.
-    Outputs a single reconstructed waveform of shape (T, C).
-    """
-    def __init__(self, in_channels=3, time_steps=500, hidden_dim=64, pos_dim=3):
-        super(BaselineSeismicGNN, self).__init__()
-        self.encoder = BaselineEncoder(in_channels, time_steps, hidden_dim, pos_dim)
-        self.decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim)
-
-    def forward(self, x, pos, edge_index, mask_channel, batch=None):
-        h = self.encoder(x, pos, edge_index, mask_channel)
-        out = self.decoder(h, mask_channel)
-        return out
-
-class BaselineSeismicGNNWithAux(nn.Module):
-    """
-    Wrapper class combining the Baseline Encoder, Waveform Decoder, 
-    and Auxiliary Prediction Heads for P/S arrivals and Back-Azimuth.
-    """
-    def __init__(self, in_channels=3, time_steps=500, hidden_dim=64, pos_dim=3):
-        super(BaselineSeismicGNNWithAux, self).__init__()
-        self.encoder = BaselineEncoder(in_channels, time_steps, hidden_dim, pos_dim)
-        self.waveform_decoder = BaselineDecoder(in_channels, time_steps, hidden_dim)
-        
-        # --- Dedicated Auxiliary Prediction Heads ---
-        # 1. P-Wave Arrival Head (predicts scalar sample index / normalized time)
-        self.head_p_arrival = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.ReLU(),
-            nn.Linear(hidden_dim // 2, 1)
-        )
-        
-        # 2. S-Wave Arrival Head (predicts scalar sample index / normalized time)
-        self.head_s_arrival = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.ReLU(),
-            nn.Linear(hidden_dim // 2, 1)
-        )
-        
-        # 3. Back-Azimuth Head (predicts 2D continuous [sin(rad), cos(rad)] vector)
-        self.head_baz = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.ReLU(),
-            nn.Linear(hidden_dim // 2, 2)
-        )
-
-    def forward(self, x, pos, edge_index, mask_channel, batch=None):
-        """
-        Forward pass returning both the reconstructed waveform 
-        and the auxiliary target predictions for all nodes.
-        """
-        # 1. Get node latent representations (Shape: N, hidden_dim)
-        h = self.encoder(x, pos, edge_index, mask_channel)
-        
-        # 2. Reconstruct waveform for masked target nodes
-        waveform_out = self.waveform_decoder(h, mask_channel)
-        
-        # 3. Predict auxiliary targets across all nodes (or filter to target/observed nodes as needed)
-        p_arrival_pred = self.head_p_arrival(h).squeeze(-1)  # Shape: (N,)
-        s_arrival_pred = self.head_s_arrival(h).squeeze(-1)  # Shape: (N,)
-        baz_pred = self.head_baz(h)                          # Shape: (N, 2)
-        
-        return {
-            "waveform": waveform_out,
-            "p_arrival": p_arrival_pred,
-            "s_arrival": s_arrival_pred,
-            "baz": baz_pred
-        }

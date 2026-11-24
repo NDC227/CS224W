@@ -1,13 +1,6 @@
 import argparse
 import torch
-import torch.nn as nn
-import torch.nn.functional as F
-from torch.utils.data import DataLoader
-
-# Import your model architectures (including the auxiliary baseline model)
-from models.baseline_model import BaselineEncoder, BaselineConvDecoder, BaselineSeismicGNN, BaselineSeismicGNNWithAux
-from models.star_encoder_only import STAREncoder, STAREncoderSeismicGNN, STAREncoderGNOSeismicGNN
-from models.gno import GNO_Decoder, GNOSeismicGNN
+from utils import build_model
 
 # ==========================================
 # 1. Evaluation Metric Classes
@@ -24,7 +17,8 @@ from loss_functions.reconstruction_loss import ReconstructionLoss
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Evaluate Seismic GNN Metrics on Test Set")
-    parser.add_argument("--model_type", type=str, default="baseline", choices=["baseline", "baseline_aux", "star_only", "gno_only", "star_gno"])
+    parser.add_argument("--model_type", type=str, default="baseline", choices=["baseline", "star_only", "gno_only", "star_gno"])
+    parser.add_argument("--use_aux", action="store_true", default=False)
     parser.add_argument("--model_path", type=str, required=True, help="Path to trained .pth model weights.")
     parser.add_argument("--test_data_path", type=str, default="data/test_seismic_graphs_processed.pt", help="Path to test dataset.")
     parser.add_argument("--mask_ratio", type=float, default=0.25, help="Ratio of nodes to mask for evaluation.")
@@ -47,39 +41,9 @@ def evaluate():
     in_channels = sample_0.x.size(2)
     pos_dim = sample_0.pos.size(-1)
 
-    if args.model_type == "baseline":
-        model = BaselineSeismicGNN(in_channels=in_channels, time_steps=time_steps, hidden_dim=256).to(device)
-    elif args.model_type == "baseline_aux":
-        model = BaselineSeismicGNNWithAux(in_channels=in_channels, time_steps=time_steps, hidden_dim=256, pos_dim=pos_dim).to(device)
-    elif args.model_type == "star_only":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
-        # decoder = BaselineLinearDecoder(in_channels, time_steps, hidden_dim=256)
-        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=256)
-        model = STAREncoderSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
-    elif args.model_type == "gno_only":
-        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
-        decoder = GNO_Decoder(
-                    in_channels=in_channels,
-                    time_steps=time_steps,
-                    hidden_dim=256,
-                    pos_dim=pos_dim,
-                )
-        model = GNOSeismicGNN(encoder, decoder)
-    elif args.model_type == "star_gno":
-        encoder = STAREncoder(
-            in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim
-        )
-        decoder = GNO_Decoder(
-            in_channels=in_channels,
-            time_steps=time_steps,
-            hidden_dim=256,
-            pos_dim=pos_dim,
-        )
-        model = STAREncoderGNOSeismicGNN(
-            star_encoder=encoder, decoder=decoder
-        ).to(device)
-    else:
-        raise ValueError(f"Unknown model type: {args.model_type}")
+    model, model_save_path, is_aux_model = build_model(
+        args, time_steps, in_channels, 256, pos_dim, device
+    )
 
     model.load_state_dict(torch.load(args.model_path, map_location=device, weights_only=False))
     model.eval()

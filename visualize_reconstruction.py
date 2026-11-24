@@ -3,15 +3,13 @@ import torch
 import matplotlib.pyplot as plt
 
 # Import all possible model architectures and your normalization utility
-from models.baseline_model import BaselineEncoder, BaselineConvDecoder, BaselineSeismicGNN, BaselineSeismicGNNWithAux
-from models.gno import GNO_Decoder, GNOSeismicGNN
-from models.star_encoder_only import STAREncoder, STAREncoderSeismicGNN, STAREncoderGNOSeismicGNN
-from utils import normalize_data
+from utils import normalize_data, build_model
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Unified Seismic Waveform Reconstruction Evaluation")
-    parser.add_argument("--model_type", type=str, required=True, choices=["baseline", "baseline_aux", "star_only", "gno_only", "star_gno"],
+    parser.add_argument("--model_type", type=str, required=True, choices=["baseline", "star_only", "gno_only", "star_gno"],
                         help="Select which model architecture to evaluate.")
+    parser.add_argument("--use_aux", action="store_true", default=False)
     parser.add_argument("--model_path", type=str, required=True, help="Path to trained .pth weights file.")
     parser.add_argument("--test_data_path", type=str, default="data/test_seismic_graphs_processed.pt", help="Path to test dataset.")
     parser.add_argument("--sample_idx", type=int, default=0, help="Index of the graph sample in the test set.")
@@ -35,38 +33,9 @@ def visualize_reconstruction():
     in_channels = sample_data.x.size(2)  # e.g., 3
     pos_dim = sample_data.pos.size(-1)
     
-    if args.model_type == "baseline":
-        model = BaselineSeismicGNN(in_channels=in_channels, time_steps=time_steps, hidden_dim=256).to(device)
-    elif args.model_type == "baseline_aux":
-        model = BaselineSeismicGNNWithAux(in_channels=in_channels, time_steps=time_steps, hidden_dim=256, pos_dim=pos_dim).to(device)
-    elif args.model_type == "star_only":
-        encoder = STAREncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
-        decoder = BaselineConvDecoder(in_channels, time_steps, hidden_dim=256)
-        model = STAREncoderSeismicGNN(star_encoder=encoder, decoder=decoder).to(device)
-    elif args.model_type == "gno_only":
-        encoder = BaselineEncoder(in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim)
-        decoder = GNO_Decoder(
-                    in_channels=in_channels,
-                    time_steps=time_steps,
-                    hidden_dim=256,
-                    pos_dim=pos_dim,
-                )
-        model = GNOSeismicGNN(encoder, decoder)
-    elif args.model_type == "star_gno":
-        encoder = STAREncoder(
-            in_channels, time_steps, hidden_dim=256, pos_dim=pos_dim
-        )
-        decoder = GNO_Decoder(
-            in_channels=in_channels,
-            time_steps=time_steps,
-            hidden_dim=256,
-            pos_dim=pos_dim,
-        )
-        model = STAREncoderGNOSeismicGNN(
-            star_encoder=encoder, decoder=decoder
-        ).to(device)
-    else:
-        raise ValueError(f"Unknown model type: {args.model_type}")
+    model, model_save_path, is_aux_model = build_model(
+        args, time_steps, in_channels, 256, pos_dim, device
+    )
         
     # Load trained weights
     model.load_state_dict(torch.load(args.model_path, map_location=device, weights_only=False))
@@ -156,6 +125,5 @@ def visualize_reconstruction():
 # python visualize_reconstruction.py --model_type star_only --model_path trained_models/overfit_star_only_model.pth --test_data_path data/train_seismic_graphs_processed.pt --sample_idx 1
 # python visualize_reconstruction.py --model_type gno_only --model_path trained_models/gno_only_model.pth --sample_idx 0
 # python visualize_reconstruction.py --model_type star_gno --model_path trained_models/star_gno_model.pth --sample_idx 0
-# python visualize_reconstruction.py --model_type baseline_aux --model_path trained_models/baseline_aux_model.pth --sample_idx 0
 if __name__ == '__main__':
     visualize_reconstruction()
