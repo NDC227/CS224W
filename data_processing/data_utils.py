@@ -745,13 +745,14 @@ def normalize_event_graph(
 
     return data
 
-def apply_node_masking(data, mask_ratio=None, num_mask=None):
+def apply_node_masking(data, mask_ratio=None, num_mask=None, target_mask=None):
     """Randomly selects target nodes to mask in a PyG Data object.
 
     Args:
         data: PyG Data object with data.x of shape (N, T, C)
         mask_ratio: Fraction of nodes to mask as targets (e.g., 0.25)
         num_mask: Fixed number of nodes to mask
+        target_mask: Optional boolean mask that selects the nodes to mask
 
     Returns:
         data: Updated PyG Data object with:
@@ -761,24 +762,37 @@ def apply_node_masking(data, mask_ratio=None, num_mask=None):
           - data.target_mask: Boolean tensor (N,) where True indicates a masked station
           - data.mask_channel: Binary indicator feature channel (N, 1) [1.0 = context, 0.0 = target]
     """
-    assert (
-        mask_ratio is not None or num_mask is not None
-    ), "Either mask_ratio or num_mask must be set"
-
     num_nodes = data.x.size(0)
-    if mask_ratio is not None:
-        num_masked = max(1, int(num_nodes * mask_ratio))
+    if target_mask is None:
+        assert (
+            mask_ratio is not None or num_mask is not None
+        ), "Either mask_ratio or num_mask must be set"
+        if mask_ratio is not None:
+            num_masked = max(1, int(num_nodes * mask_ratio))
+        else:
+            num_masked = min(num_mask, num_nodes)
+
+        perm = torch.randperm(num_nodes, device=data.x.device)
+        masked_indices = perm[:num_masked]
+        target_mask = torch.zeros(
+            num_nodes, dtype=torch.bool, device=data.x.device
+        )
+        target_mask[masked_indices] = True
     else:
-        num_masked = min(num_mask, num_nodes)
-
-    # 1. Randomly select node indices to mask
-    perm = torch.randperm(num_nodes, device=data.x.device)
-    masked_indices = perm[:num_masked]
-
-    target_mask = torch.zeros(
-        num_nodes, dtype=torch.bool, device=data.x.device
-    )
-    target_mask[masked_indices] = True
+        target_mask = torch.as_tensor(
+            target_mask, dtype=torch.bool, device=data.x.device
+        )
+        if target_mask.shape != (num_nodes,):
+            raise ValueError(
+                f"target_mask must have shape ({num_nodes},), got {tuple(target_mask.shape)}"
+            )
+        num_masked = int(target_mask.sum().item())
+        if num_masked == 0:
+            raise ValueError("target_mask must select at least one node")
+        if num_mask is not None and num_masked != min(num_mask, num_nodes):
+            raise ValueError(
+                f"target_mask selects {num_masked} nodes, expected {min(num_mask, num_nodes)}"
+            )
 
     # 2. Extract ground-truth target waveforms BEFORE zeroing out
     targets = data.x[target_mask]  # Shape: (num_masked, T, C)

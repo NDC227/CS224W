@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 import torch
 import torch.nn.functional as F
 from torch_geometric.loader import DataLoader
@@ -137,11 +138,22 @@ def parse_args():
                         default="baseline",
                         help="Select whether to train the baseline, baseline with aux heads, or experimental model.")
     parser.add_argument("--use_aux", action="store_true", default=False)
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--hidden_dim", type=int, default=256)
     parser.add_argument("--batch_size", type=int, default=1)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight_decay", type=float, default=0.0)
+    parser.add_argument(
+        "--train_data_path",
+        type=str,
+        default="data/train_seismic_graphs_processed.pt",
+    )
+    parser.add_argument(
+        "--val_data_path",
+        type=str,
+        default="data/val_seismic_graphs_processed.pt",
+    )
+    parser.add_argument("--checkpoint_path", type=str, default=None)
     return parser.parse_args()
 
 def main():
@@ -150,8 +162,8 @@ def main():
     print(f"Using device: {device} | Training Model: {args.model_type.upper()}")
     
     # 1. Load Data
-    train_data = torch.load("data/train_seismic_graphs_processed.pt", weights_only=False)
-    val_data = torch.load("data/val_seismic_graphs_processed.pt", weights_only=False)
+    train_data = torch.load(args.train_data_path, weights_only=False)
+    val_data = torch.load(args.val_data_path, weights_only=False)
     
     train_loader = DataLoader(train_data, batch_size=args.batch_size, shuffle=True)
     val_loader = DataLoader(val_data, batch_size=args.batch_size, shuffle=False)
@@ -165,6 +177,9 @@ def main():
     model, model_save_path, is_aux_model = build_model(
         args, time_steps, in_channels, args.hidden_dim, pos_dim, device
     )
+    if args.checkpoint_path is not None:
+        model_save_path = args.checkpoint_path
+        Path(model_save_path).parent.mkdir(parents=True, exist_ok=True)
     
     optimizer = Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)

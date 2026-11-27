@@ -31,10 +31,11 @@ The intended final submission is:
 
 - All Python files passed `python -m compileall -q .` in prior validation.
 - Fixed GNO integration through the shared encoder/decoder interface; single-graph and two-graph smoke tests are recorded.
-- Retrained the wrapped baseline for 20 epochs and evaluated all 121 test graphs.
+- Retrained the wrapped baseline for 20 epochs and evaluated all 121 test graphs using the original counts-derived processed data.
 - Verified baseline prediction/target alignment over the test split with batch size 2.
+- Trained the baseline for 5 epochs on the converted velocity data and evaluated all 121 velocity test graphs. `train.py` now defaults to 5 epochs; pass `--epochs` to choose another duration.
 
-Baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
+Historical counts-derived baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
 
 | Metric | Mean ± standard deviation |
 |---|---:|
@@ -42,13 +43,26 @@ Baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
 | Spectral | 1.1276 ± 0.2912 |
 | Envelope | 0.2208 ± 0.1641 |
 
+Velocity-data baseline checkpoint: `trained_models/baseline_velocity_model.pth`. The best validation checkpoint from the 5-epoch run was tested on the converted test split:
+
+| Metric | Mean ± standard deviation |
+|---|---:|
+| Time | 0.1823 ± 0.1403 |
+| Spectral | 1.1789 ± 0.3295 |
+| Envelope | 0.2025 ± 0.1566 |
+
 ### Important caveats
 
 - The old `trained_models/seismic_baseline_model.pth` checkpoint is intentionally unsupported; use the newly trained wrapped checkpoint.
-- STAR-only, STAR+GNO, and overfit STAR+GNO checkpoints are present, but their loading and evaluation against current model code have not been verified.
-- Preprocessing source and saved data disagree on edge-feature width: current code emits 3 columns, while saved raw/processed splits contain 5. The baseline does not consume `edge_attr`; reconcile this before regenerating data.
-- Data regeneration is not fully deterministic yet: event IDs are converted from a set before the seeded split shuffle, and node masking uses Torch randomness without a recorded seed.
-- No automated Python test suite exists. The baseline batch-shape check was manual.
+- The historical baseline checkpoint and first set of losses above use normalized, counts-derived inputs. The separate velocity-data checkpoint and results above use the converted dataset.
+- The regular STAR-only and STAR+GNO checkpoints do not load with the current model code. The overfit STAR+GNO checkpoint does load, but is not a full-data result; no GNO-only checkpoint is present.
+- Processed graphs store one randomly selected masked station per event, and training reuses that mask every epoch. The Google Doc instead proposes on-the-fly dynamic masking.
+- The Google Doc proposes holding out 15% of physical station locations for spatial out-of-distribution testing. The checked-in splits are event-based; a coordinate-overlap check found 36 of 39 distinct test locations also occur in training.
+- The original `data_processing.py` path still filters raw counts without removing instrument response. Use the separate velocity-conversion workflow and its processed outputs for physical-unit experiments.
+- Alignment uses the earliest trace start as the shared reference, rather than the event origin suggested in the Google Doc.
+- The raw-data builder and saved graphs have different `edge_attr` widths (3 versus 5). Current model paths do not use `edge_attr`, so this does not affect the baseline or require regenerating data.
+- The checked-in train/validation/test splits are the canonical datasets for experiments; reuse them rather than regenerating splits.
+- A focused `unittest` module covers the new orientation transform and preserving an existing target mask; there is no broad project test suite. The baseline batch-shape check was manual.
 
 ## 3. Data Pipeline
 
@@ -59,13 +73,15 @@ Baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
 1. Reads `raw_data/chunk2.csv` and `raw_data/chunk2.hdf5`.
 2. Keeps local earthquake traces with all three-component SNR thresholds met and at least five stations per event.
 3. Deduplicates station/source pairs and removes events whose station start times span more than 60 seconds.
-4. Aligns waveforms to a common event-relative time origin.
+4. Aligns waveforms to the earliest station trace start.
 5. Truncates or pads each aligned waveform to 6000 samples.
 6. Builds radius/KNN station graphs and edge attributes.
-7. Splits event IDs 70/15/15 after a seeded shuffle. Because IDs come from a set, regeneration may not reproduce the same split across runs.
+7. Creates 70/15/15 event-level splits.
 8. Saves raw PyG graph lists to `data/*_seismic_graphs.pt`.
 
-The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test. Node counts are mostly 5–6; the largest observed graph has 9 nodes. Every graph is 6000 samples × 3 channels.
+The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test. These saved splits are the source of truth for experiments. Node counts are mostly 5–6; the largest observed graph has 9 nodes. Every graph is 6000 samples × 3 channels.
+
+The code uses the earliest station trace start as its alignment reference. The Google Doc describes aligning to the event origin or a catalog phase reference; confirm or document this difference. The 6000-sample window matches the project’s final dataset description.
 
 ### Normalization and masking
 
@@ -78,7 +94,27 @@ The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test
 - P/S arrivals are divided by 6000 to produce [0,1] targets.
 - Back-azimuth is converted to `[sin(angle), cos(angle)]`.
 
-The current edge builder emits `[dx, dy, dz]`, but the checked-in graph files contain 5D edge attributes. The normalizer scales edge attributes only when they have at least five columns, so the source and saved data schema must be reconciled before regenerating the splits.
+The current edge builder emits `[dx, dy, dz]`, but the checked-in graph files contain 5D edge attributes. The normalizer scales edge attributes only when they have at least five columns. This is deferred cleanup: current models do not consume `edge_attr`, and reprocessing the existing raw graph files does not rebuild these features.
+
+STEAD's upstream README labels raw waveform amplitudes as counts and demonstrates converting them with ObsPy `remove_response` using a station response inventory. The original raw graph pipeline does not perform that conversion; the separate workflow below does.
+
+### Physical-unit conversion
+
+`data_processing/convert_to_velocity.py` now converts the saved event splits from counts to ground velocity in m/s. It removes each station/channel response, handles rotated horizontal sensor axes using StationXML orientation, then detrends and applies the existing 0.5–20 Hz bandpass. Response metadata is obtained from EarthScope FDSN, with NOA EIDA as a fallback for the Greek stations.
+
+The conversion processed all 4,176 saved graph nodes across the same 804 events. It writes separate outputs so the original counts-derived files remain untouched:
+
+- Raw converted graphs: `data/{train,val,test}_seismic_graphs_velocity.pt`
+- Normalized and masked model inputs: `data/{train,val,test}_seismic_graphs_velocity_processed.pt`
+- Response metadata cache and conversion manifest: `data/response_cache/` and `data/velocity_conversion_manifest.json`
+
+The original event-to-split assignments and each graph's previously selected masked node are preserved. `train.py` accepts `--train_data_path`, `--val_data_path`, and `--checkpoint_path`; use those options to train on the velocity outputs without overwriting the historical counts-based checkpoint.
+
+Run the conversion from the repository root with `python -m data_processing.convert_to_velocity`. To train the baseline on the converted data, use:
+
+```powershell
+python train.py --train_data_path data/train_seismic_graphs_velocity_processed.pt --val_data_path data/val_seismic_graphs_velocity_processed.pt --checkpoint_path trained_models/baseline_velocity_model.pth
+```
 
 `apply_node_masking` then:
 
@@ -184,48 +220,51 @@ The current baseline results are summarized in Section 2. The cross-correlation,
 
 | Document requirement | Current alignment |
 |---|---|
-| STEAD local earthquake filtering and active-station filtering | Implemented, although code uses `source_id`/`trace_name` while the document uses event_id terminology. |
+| STEAD local earthquake filtering and active-station filtering | Implemented: local earthquakes, SNR threshold, and at least five stations. Code uses `source_id`/`trace_name` rather than the document’s `event_id` terminology. |
 | Three-component 6000-sample, 100 Hz waveforms | Implemented in the checked-in data. |
+| Physical-unit conversion and signal preprocessing | Complete in the separate velocity-conversion workflow: all saved graph traces were converted to m/s using response metadata and the filtered outputs are available. The original raw-count preprocessing path remains unchanged. |
 | Graph nodes with lat/lon/elevation or 3D coordinates | Implemented with ECEF 3D coordinates. |
 | Dense graph / nearest neighbors or radius topology | `build_event_edges` applies a 200 km radius and caps each node at 6 neighbors. Sampled 5–6-node graphs are complete; verify the full dataset and intended policy against the project specification. |
+| Event split and unseen-station test | The event split exists. The proposed 15% station-location holdout is not implemented; most test locations also appear in training. |
+| Dynamic masking | One random target is stored per event during preprocessing; training does not resample the target each epoch. |
 | Per-graph waveform and position normalization | Implemented in `normalize_event_graph`. |
-| Edge and P/S linear scaling | P/S arrivals are divided by 6000. Edge-feature scaling needs reconciliation with the saved 5D edge schema (see Data Pipeline). |
+| Edge and P/S linear scaling | P/S arrivals are divided by 6000. Edge features are scaled when the stored schema has at least five columns; current models do not use them. |
 | Back-azimuth sine/cosine decomposition | Implemented. |
 | GCN encoder + basic decoder baseline | GCN and a conv upsampling decoder are implemented, rather than the document's fully linear decoder. |
-| STAR encoder and GNO decoder | STAR is adapted and GNO is implemented; GNO argument dispatch is fixed in `SeismicGNN`, and single/batched smoke tests pass. |
-| P/S/back-azimuth auxiliary heads | Implemented in `SeismicGNN`, but not exercised as a final test metric. |
+| STAR encoder and GNO decoder | STAR is adapted and GNO is implemented; GNO argument dispatch is fixed, and single/batched smoke tests pass. Full-data current-code comparisons remain outstanding. |
+| P/S/back-azimuth auxiliary heads | Implemented in `SeismicGNN`; the auxiliary model has not been evaluated, and training currently supervises all nodes by default. |
 | Smooth-L1 + log-STFT + envelope loss | Implemented. |
-| Decomposed reported metrics | Baseline test losses are now recorded; no controlled multi-architecture comparison or final report exists yet. |
+| Decomposed reported metrics | Historical counts-derived and new velocity-data baseline losses are recorded. No controlled multi-architecture comparison has been evaluated yet. |
 | Ablation study | No verified completed ablation results are available. |
-| Blog post and reproducible Colab | No blog or Colab deliverable is present. |
+| Blog post and reproducible Colab | Required final deliverables remain outstanding. Existing notebooks are exploratory data-processing/validation notebooks, not an end-to-end Colab for Projects 1+2. |
 
 ## 8. Remaining Work
 
-There are no open baseline-checkpoint or GNO-interface blockers. Remaining tasks are grouped by outcome and ordered by dependency.
+The baseline checkpoint and GNO interface blockers are closed. The remaining items below are based on the linked Google Doc; optional cleanup is separated from project deliverables.
 
-### A. Reproducibility and data integrity
+### A. Resolve protocol differences
 
-1. Reconcile the current 3-column edge builder with the saved 5-column edge data before regenerating datasets.
-2. Make splits reproducible: sort event IDs before shuffling and record the seed used for node masking.
-3. Confirm SNR filtering, deduplication, event criteria, and radius/KNN topology against the project specification.
-4. Add a preprocessing command/split summary and preserve unmasked data or a denormalization path for visualizations.
+1. Decide how to handle the Google Doc’s 15% unseen-station holdout. The fixed event split does not provide it. Either add a separate fixed spatial-OOD evaluation set or limit the report’s generalization claim to unseen events.
+2. Decide whether to implement on-the-fly dynamic masking, as specified, or explicitly report the current fixed-per-event masking as a deviation.
+3. Confirm whether earliest-trace-start alignment is acceptable or whether waveforms should align to the catalog event origin.
 
 ### B. Model verification and experiments
 
-5. Add automated tests for baseline, STAR-only, GNO-only, and STAR+GNO: batch sizes 1 and greater than 1, single/multiple targets, and checkpoint round trips.
-6. Add regression coverage for GNO graph separation and verify STAR's dense attention mask and memory use with PyG batches.
-7. Verify auxiliary target shapes and decide whether auxiliary losses supervise all nodes or observed nodes only; `obs_mask` is currently absent, so training defaults to all nodes.
-8. Run fixed-batch overfit checks for STAR/GNO variants.
-9. Run controlled comparisons using the same splits and masking: GNN+Conv, STAR+Conv, GNN+GNO, STAR+GNO, and STAR+GNO with auxiliary heads. Report the three reconstruction losses; the extra correlation/amplitude/arrival metrics are optional.
+4. Train and evaluate STAR+baseline decoder, GCN+GNO, STAR+GNO, and STAR+GNO+auxiliary heads on the same velocity-data event splits before comparing architectures. The baseline has been retrained for 5 epochs; the historical 20-epoch results are counts-derived and should not be compared as if trained on velocity data. The existing regular STAR-only/STAR+GNO checkpoints fail to load, and the GNO-only checkpoint is absent.
+5. Produce the required comparison of time, spectral, and envelope losses. Cross-correlation, peak-amplitude, and arrival-time metrics are not required.
+6. Resolve auxiliary supervision scope. The training code currently applies auxiliary losses to all nodes by default; the Google Doc also describes prediction at the masked target, so the intended target set needs confirmation.
 
 ### C. Cleanup and deliverables
 
-10. Repair or retire stale scripts, including `models/baseline_model_train.py`, obsolete model modules, and unfinished STAR utilities.
-11. Standardize CLI model names and checkpoint naming; remove outdated command examples.
-12. Add train/validation/test curves and qualitative three-component reconstructions.
-13. Expand `README.md` with setup, preprocessing, training, evaluation, and visualization instructions.
-14. Write the final methods/results report with actual ablations, architecture diagrams, loss definitions, and references.
-15. Create the required reproducible Colab notebook and private Medium draft, including team names and the Medium account name.
+7. Create the required Google Colab for Projects 1+2, with working setup, data/model use, evaluation, and documentation. The two existing notebooks cover processing and validation only.
+8. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
+9. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
+
+### Optional engineering improvements
+
+- Add automated tests for batching and checkpoint round trips; these support the Colab correctness requirement but are not separately listed as a deliverable.
+- Clean up unused scripts and CLI examples only where they could mislead users of the final Colab.
+- The edge-feature width mismatch and deterministic split generation do not block work on the canonical saved splits; current models do not consume `edge_attr`.
 
 ## Appendix: Repository Map
 
