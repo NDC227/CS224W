@@ -1,6 +1,6 @@
-# CS224W Project Codebase Walkthrough and Status Report
+# CS224W Final Project: Codebase Walkthrough
 
-## 1. Project Goal
+## 1. Project Overview
 
 The repository aims to reconstruct a missing seismic waveform station from the waveforms, locations, and graph connectivity of the remaining stations in an earthquake event. The task is framed as node-level waveform reconstruction on a PyG graph:
 
@@ -25,29 +25,34 @@ The intended final submission is:
 - A reproducible Google Colab notebook
 - Code, documentation, and a visual narrative of motivation, preprocessing, models, experiments, and results
 
-## 2. Repository Map
+## 2. Current Status
 
-| Path | Purpose |
-|---|---|
-| `data_processing/data_processing.py` | Filters STEAD metadata and HDF5 traces, aligns traces by event time, creates station graphs, and makes 70/15/15 event splits. |
-| `data_processing/data_utils.py` | Implements trace processing, graph construction, waveform/coordinate/edge normalization, and masking. |
-| `data_processing/data_postprocessing.py` | Normalizes saved graph datasets and writes the processed versions. |
-| `data_processing/filter_easy_dataset.py` | Creates a small/medium-complexity subset for debugging. |
-| `utils.py` | Defines the public model factory and simple masking helpers. |
-| `train.py` | Main batched training/evaluation entry point. |
-| `batch_overfit.py` | Sanity check that trains on a fixed small set of graphs. |
-| `eval.py` | Test-set reconstruction loss and currently inactive metric computations. |
-| `visualize_reconstruction.py` | Plots one reconstructed target waveform against ground truth. |
-| `loss_functions/reconstruction_loss.py` | Combined time, spectral, and amplitude-envelope loss. |
-| `models/seismic_gnn.py` | Shared encoder/decoder wrapper with optional auxiliary heads. |
-| `models/baseline_model.py` | Temporal CNN + MLP coordinates + GCN encoder and convolutional waveform decoder. |
-| `models/star_encoder_only.py` | Temporal CNN/transformer and STAR-style spatial attention encoder. |
-| `models/gno.py` | Coordinate-conditioned neural integral operator decoder. |
-| `trained_models/` | Saved baseline, STAR-only, and STAR+GNO checkpoints. |
+### Completed
 
-## 3. End-to-End Data Flow
+- All Python files passed `python -m compileall -q .` in prior validation.
+- Fixed GNO integration through the shared encoder/decoder interface; single-graph and two-graph smoke tests are recorded.
+- Retrained the wrapped baseline for 20 epochs and evaluated all 121 test graphs.
+- Verified baseline prediction/target alignment over the test split with batch size 2.
 
-### 3.1 Raw processing
+Baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
+
+| Metric | Mean ± standard deviation |
+|---|---:|
+| Time | 0.2386 ± 0.1701 |
+| Spectral | 1.1276 ± 0.2912 |
+| Envelope | 0.2208 ± 0.1641 |
+
+### Important caveats
+
+- The old `trained_models/seismic_baseline_model.pth` checkpoint is intentionally unsupported; use the newly trained wrapped checkpoint.
+- STAR-only, STAR+GNO, and overfit STAR+GNO checkpoints are present, but their loading and evaluation against current model code have not been verified.
+- Preprocessing source and saved data disagree on edge-feature width: current code emits 3 columns, while saved raw/processed splits contain 5. The baseline does not consume `edge_attr`; reconcile this before regenerating data.
+- Data regeneration is not fully deterministic yet: event IDs are converted from a set before the seeded split shuffle, and node masking uses Torch randomness without a recorded seed.
+- No automated Python test suite exists. The baseline batch-shape check was manual.
+
+## 3. Data Pipeline
+
+### Raw processing
 
 `data_processing/data_processing.py`:
 
@@ -56,13 +61,13 @@ The intended final submission is:
 3. Deduplicates station/source pairs and removes events whose station start times span more than 60 seconds.
 4. Aligns waveforms to a common event-relative time origin.
 5. Truncates or pads each aligned waveform to 6000 samples.
-6. Builds a complete station graph and edge attributes.
-7. Splits event IDs randomly with seed 42: 70% train, 15% validation, 15% test.
+6. Builds radius/KNN station graphs and edge attributes.
+7. Splits event IDs 70/15/15 after a seeded shuffle. Because IDs come from a set, regeneration may not reproduce the same split across runs.
 8. Saves raw PyG graph lists to `data/*_seismic_graphs.pt`.
 
 The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test. Node counts are mostly 5–6; the largest observed graph has 9 nodes. Every graph is 6000 samples × 3 channels.
 
-### 3.2 Normalization and masking
+### Normalization and masking
 
 `normalize_event_graph` in `data_processing/data_utils.py` performs event-level normalization:
 
@@ -72,6 +77,8 @@ The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test
 - Travel delay is divided by 33 seconds.
 - P/S arrivals are divided by 6000 to produce [0,1] targets.
 - Back-azimuth is converted to `[sin(angle), cos(angle)]`.
+
+The current edge builder emits `[dx, dy, dz]`, but the checked-in graph files contain 5D edge attributes. The normalizer scales edge attributes only when they have at least five columns, so the source and saved data schema must be reconciled before regenerating the splits.
 
 `apply_node_masking` then:
 
@@ -83,7 +90,7 @@ The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test
 
 The masking convention is consistent across decoders: 0 means target/missing; 1 means observed/context.
 
-## 4. Model Walkthrough
+## 4. Model Architecture
 
 `SeismicGNN` in `models/seismic_gnn.py` is the shared wrapper:
 
@@ -135,7 +142,7 @@ The project document says STAR should encode temporal and spatial dimensions in 
 4. Aggregates projected observed-node values.
 5. Concatenates the target latent and integral feature and decodes a waveform.
 
-The GNO is supposed to operate graph-wise when a batch contains more than one event.
+The GNO uses PyG's `batch` indices to keep integral aggregation within each event.
 
 The project document explicitly gives STAR + GNO + auxiliary heads as the experimental target architecture. GNO-only and STAR+GNO are therefore not optional implementation details; they are required for the planned ablation table.
 
@@ -169,133 +176,73 @@ Auxiliary loss weights are 0.5 P, 0.5 S, and 0.2 back-azimuth.
 - Spectral loss
 - Envelope loss
 
-The phase-correlated cross-correlation, peak-amplitude error, and arrival-time metric code is present but commented out. It does not currently produce a complete test report with all planned metrics.
-
-The project document specifies each component of the reconstruction loss as a reportable metric. These decomposed values are more important than adding unrelated waveform metrics. The implemented cross-correlation, PAE, and arrival metrics are useful only if they are part of an explicitly planned deliverable; the document does not require them for evaluation, and auxiliary heads are explicitly excluded from final evaluation.
+The current baseline results are summarized in Section 2. The cross-correlation, peak-amplitude, and arrival-time metric code remains commented out. These metrics are not required by the project document, which prioritizes the decomposed reconstruction losses. A controlled comparison across architectures is still outstanding.
 
 `visualize_reconstruction.py` plots the three E/N/Z channels for the selected masked station.
 
-## 7. Verified Data/Checkpoint Status
-
-- All Python files compile successfully with `python -m compileall -q .`.
-- The data splits are event-based and generated with deterministic seed 42.
-- Three checkpoint files are present:
-  - `trained_models/seismic_baseline_model.pth`
-  - `trained_models/star_only_model.pth`
-  - `trained_models/star_gno_model.pth`
-- A baseline test run was blocked because `seismic_baseline_model.pth` uses old, unwrapped parameter names such as `temporal_encoder.*`, while the current `SeismicGNN` expects `encoder.temporal_encoder.*`.
-- The STAR-only and STAR+GNO checkpoints use wrapped `encoder.*`/`decoder.*` keys and are structurally closer to the current API.
-- The project document is now accessible. It requires an ablation from GNN + basic decoder through STAR + GNO + auxiliary heads, decomposed waveform-loss reporting, and final blog/Colab deliverables.
-
-## 7.1 Project-Document Requirements and Repository Alignment
+## 7. Project-Specification Alignment
 
 | Document requirement | Current alignment |
 |---|---|
 | STEAD local earthquake filtering and active-station filtering | Implemented, although code uses `source_id`/`trace_name` while the document uses event_id terminology. |
 | Three-component 6000-sample, 100 Hz waveforms | Implemented in the checked-in data. |
 | Graph nodes with lat/lon/elevation or 3D coordinates | Implemented with ECEF 3D coordinates. |
-| Dense graph / nearest neighbors or radius topology | Repository currently builds a complete graph in `build_event_edges`; the intended threshold/KNN policy should be verified against the selected filtered graph set. |
+| Dense graph / nearest neighbors or radius topology | `build_event_edges` applies a 200 km radius and caps each node at 6 neighbors. Sampled 5–6-node graphs are complete; verify the full dataset and intended policy against the project specification. |
 | Per-graph waveform and position normalization | Implemented in `normalize_event_graph`. |
-| Edge and P/S linear scaling | Implemented by max-radius/delay scaling and division by 6000 samples. |
+| Edge and P/S linear scaling | P/S arrivals are divided by 6000. Edge-feature scaling needs reconciliation with the saved 5D edge schema (see Data Pipeline). |
 | Back-azimuth sine/cosine decomposition | Implemented. |
 | GCN encoder + basic decoder baseline | GCN and a conv upsampling decoder are implemented, rather than the document's fully linear decoder. |
 | STAR encoder and GNO decoder | STAR is adapted and GNO is implemented; GNO argument dispatch is fixed in `SeismicGNN`, and single/batched smoke tests pass. |
 | P/S/back-azimuth auxiliary heads | Implemented in `SeismicGNN`, but not exercised as a final test metric. |
 | Smooth-L1 + log-STFT + envelope loss | Implemented. |
-| Decomposed reported metrics | Training/evaluation code exists, but no final architecture comparison or report has been produced. |
+| Decomposed reported metrics | Baseline test losses are now recorded; no controlled multi-architecture comparison or final report exists yet. |
 | Ablation study | No verified completed ablation results are available. |
 | Blog post and reproducible Colab | No blog or Colab deliverable is present. |
 
-## 8. Known Problems and Left to Do
+## 8. Remaining Work
 
-### P0: Fix before normal model runs
+There are no open baseline-checkpoint or GNO-interface blockers. Remaining tasks are grouped by outcome and ordered by dependency.
 
-1. **GNO integration in `SeismicGNN.forward` is fixed.**
-   - All decoders now use the common interface:
-     `decoder(h, mask_channel, pos=pos, batch=batch)`.
-   - `GNO_Decoder` accepts that interface and uses `pos` and `batch` for
-     graph-aware coordinate integration.
-   - The baseline and GNO decoders both pass a direct single-graph smoke test,
-     and GNO passes a two-graph batched smoke test.
+### A. Reproducibility and data integrity
 
-2. ~~Restore baseline checkpoint compatibility.~~ Retrain the baseline.
-   - The legacy checkpoint is keyed as `BaselineEncoder` state directly plus an old decoder.
-   - The current wrapper adds `encoder.` and `decoder.` prefixes.
-   - Keep the legacy checkpoint unsupported; retrain and save the current wrapped state dict.
+1. Reconcile the current 3-column edge builder with the saved 5-column edge data before regenerating datasets.
+2. Make splits reproducible: sort event IDs before shuffling and record the seed used for node masking.
+3. Confirm SNR filtering, deduplication, event criteria, and radius/KNN topology against the project specification.
+4. Add a preprocessing command/split summary and preserve unmasked data or a denormalization path for visualizations.
 
-3. **Run a complete baseline evaluation after retraining.**
-   - There are currently no verified test metrics from this codebase.
-   - Confirm that target and prediction shapes remain aligned for batched evaluation.
+### B. Model verification and experiments
 
-### P1: Complete evaluation
+5. Add automated tests for baseline, STAR-only, GNO-only, and STAR+GNO: batch sizes 1 and greater than 1, single/multiple targets, and checkpoint round trips.
+6. Add regression coverage for GNO graph separation and verify STAR's dense attention mask and memory use with PyG batches.
+7. Verify auxiliary target shapes and decide whether auxiliary losses supervise all nodes or observed nodes only; `obs_mask` is currently absent, so training defaults to all nodes.
+8. Run fixed-batch overfit checks for STAR/GNO variants.
+9. Run controlled comparisons using the same splits and masking: GNN+Conv, STAR+Conv, GNN+GNO, STAR+GNO, and STAR+GNO with auxiliary heads. Report the three reconstruction losses; the extra correlation/amplitude/arrival metrics are optional.
 
-4. **Reactivate and verify all intended metrics in `eval.py`.**
-   - Phase-aligned cross-correlation
-   - Relative peak-amplitude error
-   - P/S arrival-time error
-   - Reconstruction loss means and standard deviations
-   - Per-architecture comparison table
+### C. Cleanup and deliverables
 
-5. **Verify auxiliary-head behavior.**
-   - Confirm target/observed masking semantics.
-   - `obs_mask` is not attached during preprocessing, so current training defaults to all nodes.
-   - Validate P/S and back-azimuth target shapes across batch sizes.
-   - Add clear arrival metrics in sample/second units.
+10. Repair or retire stale scripts, including `models/baseline_model_train.py`, obsolete model modules, and unfinished STAR utilities.
+11. Standardize CLI model names and checkpoint naming; remove outdated command examples.
+12. Add train/validation/test curves and qualitative three-component reconstructions.
+13. Expand `README.md` with setup, preprocessing, training, evaluation, and visualization instructions.
+14. Write the final methods/results report with actual ablations, architecture diagrams, loss definitions, and references.
+15. Create the required reproducible Colab notebook and private Medium draft, including team names and the Medium account name.
 
-6. **Add test coverage and shape tests.**
-   - Baseline, STAR-only, GNO-only, STAR+GNO
-   - Batch size 1 and batch size >1
-   - Single and multiple target nodes
-   - CPU and CUDA, if available
-   - Checkpoint save/load round trips
+## Appendix: Repository Map
 
-### P2: Harden batching and implementation
-
-7. **Review graph batching in STAR and GNO.**
-   - The STAR adjacency is dense and does not carry explicit graph-batch boundaries.
-   - GNO is intended to separate graph batches, but the adapter/forward call must first be corrected.
-
-8. **Remove or update stale scripts.**
-   - `models/baseline_model_train.py` imports `BaselineSeismicGNN`, which is not in `baseline_model.py`.
-   - It calls `ReconstructionLoss(pred, true, target_mask)` with an obsolete signature.
-   - `models/seismic_recon_model.py`, `models/gcn_model.py`, `models/st_gt.py`, and unused STAR copied modules need to be marked experimental or removed.
-
-9. **Clean CLI inconsistencies.**
-   - `train.py`/`batch_overfit.py` accept `experimental`, but `utils.build_model` rejects it.
-   - Example comments refer to `baseline_aux`, while argparse supports `baseline` plus `--use_aux`.
-   - Evaluation comments refer to checkpoint names that do not exist.
-   - Standardize the model names and checkpoint naming.
-
-10. **Make preprocessing reproducible and transparent.**
-    - Include a rerun command and split summary.
-    - Confirm SNR filtering, deduplication, event criteria, and edge construction are document-aligned.
-    - Preserve an unmasked copy or explicit denormalization helper for visual outputs.
-
-### P3: Experimental/narrative work
-
-11. **Run STAR-only and STAR+GNO controlled comparisons.**
-    - Include GNN+Conv baseline, STAR+Conv, GNN+GNO, and STAR+GNO.
-    - Add STAR+GNO+auxiliary heads as the final experimental configuration.
-    - Keep all architectures on the same event splits and masking policy.
-12. **Run overfit experiments before full training; diagnose capacity if losses do not move.**
-13. **Add train/validation/test curves and final qualitative reconstructions.**
-14. **Write a final-methods report using actual values and ablations.**
-    - Include motivation, STEAD data description, preprocessing, graph construction, model architecture diagrams, loss definitions, and ablation table.
-    - Use 3-component reconstruction plots and clearly separate training-only auxiliary targets from evaluation metrics.
-    - Add paper references for STEAD, STAR, GNO, and any preprocessing formulas used.
-15. **Update `README.md` with installation, preprocessing, training, evaluation, and visualization commands.**
-16. **Create the required reproducible Colab notebook and private Medium draft.**
-    - Include team names at the beginning of the blog in the required format.
-    - Provide setup, data download/preprocessing, model loading, evaluation, and visualization steps.
-    - Include the Medium account name for submission.
-
-## 9. Suggested Next Session
-
-The immediate implementation order should be:
-
-1. Fix GNO argument dispatch.
-2. Add baseline checkpoint compatibility or retrain baseline.
-3. Run baseline and GNO-only smoke tests.
-4. Reactivate metrics and establish a real architecture comparison table.
-5. Create 3–5 plots for the project deliverable.
-6. Reconcile the implementation with the Google Doc once read access is granted.
+| Path | Purpose |
+|---|---|
+| `data_processing/data_processing.py` | Filters STEAD metadata and HDF5 traces, aligns traces by event time, creates station graphs, and makes event splits. |
+| `data_processing/data_utils.py` | Implements trace processing, graph construction, waveform/coordinate/edge normalization, and masking. |
+| `data_processing/data_postprocessing.py` | Normalizes saved graph datasets and writes processed versions. |
+| `data_processing/filter_easy_dataset.py` | Creates a small/medium-complexity subset for debugging. |
+| `utils.py` | Defines the public model factory and masking helpers. |
+| `train.py` | Main batched training and validation entry point. |
+| `batch_overfit.py` | Trains on a fixed small set of graphs for sanity checking. |
+| `eval.py` | Reports test-set reconstruction losses. |
+| `visualize_reconstruction.py` | Plots a reconstructed target waveform against ground truth. |
+| `loss_functions/reconstruction_loss.py` | Combined time, spectral, and amplitude-envelope loss. |
+| `models/seismic_gnn.py` | Shared encoder/decoder wrapper with optional auxiliary heads. |
+| `models/baseline_model.py` | Temporal CNN, coordinate MLP, GCN encoder, and convolutional waveform decoder. |
+| `models/star_encoder_only.py` | Temporal CNN/transformer and STAR-style spatial attention encoder. |
+| `models/gno.py` | Coordinate-conditioned neural integral operator decoder. |
+| `trained_models/` | Saved baseline, STAR-only, and STAR+GNO checkpoints. |
