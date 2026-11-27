@@ -72,7 +72,7 @@ class BaselineDecoder(nn.Module):
             nn.Linear(hidden_dim * 2, time_steps * in_channels)
         )
 
-    def forward(self, h, mask_channel):
+    def forward(self, h, mask_channel, pos=None, batch=None):
         """
         Args:
             h: Enriched node representations of shape (N, hidden_dim) from the encoder
@@ -149,7 +149,7 @@ class BaselineConvDecoder(nn.Module):
             nn.Conv1d(32, in_channels, kernel_size=3, padding=1),
         )
 
-    def forward(self, h, mask_channel):
+    def forward(self, h, mask_channel, pos=None, batch=None):
         T, C = self.time_steps, self.in_channels
 
         # Match the original BaselineDecoder mask convention

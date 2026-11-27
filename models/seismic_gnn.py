@@ -37,8 +37,15 @@ class SeismicGNN(nn.Module):
         # 1. Get node latent representations (Shape: N, hidden_dim)
         h = self.encoder(x, pos, edge_index, mask_channel)
         
-        # 2. Reconstruct waveform for masked target nodes
-        waveform_out = self.decoder(h, mask_channel)
+        # 2. Reconstruct waveform for masked target nodes.
+        #    All decoders receive a common interface; coordinate-aware decoders
+        #    additionally use pos and batch.
+        waveform_out = self.decoder(
+            h,
+            mask_channel,
+            pos=pos,
+            batch=batch,
+        )
 
         if self.aux_heads:
             # 3. Predict auxiliary targets across all nodes (or filter to target/observed nodes as needed)

@@ -30,18 +30,20 @@ class GNO_Decoder(nn.Module):
             nn.Linear(hidden_dim * 2, time_steps * in_channels),
         )
 
-    def forward(self, h, pos, mask_channel, batch=None):
+    def forward(self, h, mask_channel, pos=None, batch=None):
         """
         Args:
             h: Node latent features with shape (N, hidden_dim).
-            pos: Node coordinates with shape (N, pos_dim).
             mask_channel: (N, 1), with 1 for observed stations and 0 for targets.
+            pos: Node coordinates with shape (N, pos_dim).
             batch: Optional graph index for each node, used by PyG batches.
 
         Returns:
             Reconstructed waveforms with shape (num_targets, time_steps, in_channels),
             or (time_steps, in_channels) for a single target.
         """
+        if pos is None:
+            raise ValueError("GNO_Decoder requires node coordinates.")
         if h.ndim != 2 or pos.ndim != 2 or h.size(0) != pos.size(0):
             raise ValueError("h and pos must be rank-2 tensors with the same node count.")
         if mask_channel.numel() != h.size(0):

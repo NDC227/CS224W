@@ -199,7 +199,7 @@ The project document specifies each component of the reconstruction loss as a re
 | Edge and P/S linear scaling | Implemented by max-radius/delay scaling and division by 6000 samples. |
 | Back-azimuth sine/cosine decomposition | Implemented. |
 | GCN encoder + basic decoder baseline | GCN and a conv upsampling decoder are implemented, rather than the document's fully linear decoder. |
-| STAR encoder and GNO decoder | STAR is adapted and GNO is implemented, but GNO integration is broken in `SeismicGNN`. |
+| STAR encoder and GNO decoder | STAR is adapted and GNO is implemented; GNO argument dispatch is fixed in `SeismicGNN`, and single/batched smoke tests pass. |
 | P/S/back-azimuth auxiliary heads | Implemented in `SeismicGNN`, but not exercised as a final test metric. |
 | Smooth-L1 + log-STFT + envelope loss | Implemented. |
 | Decomposed reported metrics | Training/evaluation code exists, but no final architecture comparison or report has been produced. |
@@ -210,12 +210,13 @@ The project document specifies each component of the reconstruction loss as a re
 
 ### P0: Fix before normal model runs
 
-1. **Fix GNO integration in `SeismicGNN.forward`.**
-   - `SeismicGNN` currently calls every decoder as `decoder(h, mask_channel)`.
-   - `GNO_Decoder` requires `(h, pos, mask_channel, batch)`.
-   - Direct verification reproduces:
-     `GNO_Decoder.forward() missing 1 required positional argument: 'mask_channel'`.
-   - Update the wrapper to dispatch GNO arguments or give GNO the common decoder signature.
+1. **GNO integration in `SeismicGNN.forward` is fixed.**
+   - All decoders now use the common interface:
+     `decoder(h, mask_channel, pos=pos, batch=batch)`.
+   - `GNO_Decoder` accepts that interface and uses `pos` and `batch` for
+     graph-aware coordinate integration.
+   - The baseline and GNO decoders both pass a direct single-graph smoke test,
+     and GNO passes a two-graph batched smoke test.
 
 2. **Restore baseline checkpoint compatibility or retrain baseline.**
    - The legacy checkpoint is keyed as `BaselineEncoder` state directly plus an old decoder.
