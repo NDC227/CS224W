@@ -218,12 +218,12 @@ The project document specifies each component of the reconstruction loss as a re
    - The baseline and GNO decoders both pass a direct single-graph smoke test,
      and GNO passes a two-graph batched smoke test.
 
-2. **Restore baseline checkpoint compatibility or retrain baseline.**
+2. ~~Restore baseline checkpoint compatibility.~~ Retrain the baseline.
    - The legacy checkpoint is keyed as `BaselineEncoder` state directly plus an old decoder.
    - The current wrapper adds `encoder.` and `decoder.` prefixes.
-   - Add an explicit compatibility loader, or retrain and save the current wrapped state dict.
+   - Keep the legacy checkpoint unsupported; retrain and save the current wrapped state dict.
 
-3. **Run a complete baseline evaluation after the checkpoint fix.**
+3. **Run a complete baseline evaluation after retraining.**
    - There are currently no verified test metrics from this codebase.
    - Confirm that target and prediction shapes remain aligned for batched evaluation.
 
