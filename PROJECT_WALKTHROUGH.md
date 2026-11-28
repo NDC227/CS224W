@@ -64,8 +64,8 @@ Origin-aligned velocity baseline checkpoint: `trained_models/baseline_velocity_o
 - The old `trained_models/seismic_baseline_model.pth` checkpoint is intentionally unsupported; use the newly trained wrapped checkpoint.
 - The historical counts-derived baseline and legacy velocity baseline use earliest-start timing. Current canonical counts data and the new velocity baseline use origin-relative timing; the two timing versions are separate datasets and their results are not directly interchangeable.
 - The regular STAR-only and STAR+GNO checkpoints do not load with the current model code. The overfit STAR+GNO checkpoint does load, but is not a full-data result; no GNO-only checkpoint is present.
-- Processed graphs store one randomly selected masked station per event, and training reuses that mask every epoch. The Google Doc instead proposes on-the-fly dynamic masking.
-- The Google Doc proposes holding out 15% of physical station locations for spatial out-of-distribution testing. The checked-in splits are event-based; a coordinate-overlap check found 36 of 39 distinct test locations also occur in training.
+- Masking remains fixed per event: each graph reuses its selected masked station every epoch. This differs from the Google Doc's dynamic-masking protocol and will be disclosed as a deviation.
+- No separate unseen-station holdout is used. Report generalization only to unseen events, not to unseen stations or locations; 36 of 39 distinct test locations also occur in training.
 - The original `data_processing.py` path still filters raw counts without removing instrument response. Use the separate velocity-conversion workflow and its processed outputs for physical-unit experiments.
 - Earlier datasets and checkpoints are retained as `*_earliest_start` snapshots (counts) and `*_velocity` outputs/checkpoint; current regenerated datasets use catalog origin time.
 - The raw-data builder and saved graphs have different `edge_attr` widths (3 versus 5). Current model paths do not use `edge_attr`, so this does not affect the baseline or require regenerating data.
@@ -242,8 +242,8 @@ The current baseline results are summarized in Section 2. The cross-correlation,
 | Event-relative waveform timing | Implemented: sample zero is `source_origin_time`; traces are cropped or padded onto the 60-second event-origin window, with P/S labels shifted to match. |
 | Graph nodes with lat/lon/elevation or 3D coordinates | Implemented with ECEF 3D coordinates. |
 | Dense graph / nearest neighbors or radius topology | `build_event_edges` applies a 200 km radius and caps each node at 6 neighbors. Sampled 5–6-node graphs are complete; verify the full dataset and intended policy against the project specification. |
-| Event split and unseen-station test | The event split exists. The proposed 15% station-location holdout is not implemented; most test locations also appear in training. |
-| Dynamic masking | One random target is stored per event during preprocessing; training does not resample the target each epoch. |
+| Event split and unseen-station test | Use the saved event split and limit generalization claims to unseen events; no station-location holdout or unseen-station claim is made. |
+| Dynamic masking | Keep one fixed masked station per event across epochs; disclose this as a deviation from the document's dynamic-masking protocol. |
 | Per-graph waveform and position normalization | Implemented in `normalize_event_graph`. |
 | Edge and P/S linear scaling | Finite P/S arrivals are divided by 6000; out-of-window phase picks are marked missing. Edge features are scaled when the stored schema has at least five columns; current models do not use them. |
 | Back-azimuth sine/cosine decomposition | Implemented. |
@@ -257,24 +257,19 @@ The current baseline results are summarized in Section 2. The cross-correlation,
 
 ## 8. Remaining Work
 
-The baseline checkpoint and GNO interface blockers are closed. The remaining items below are based on the linked Google Doc; optional cleanup is separated from project deliverables.
+The timing and masking choices are settled for the initial report: use the saved event split, make no unseen-station generalization claim, and disclose fixed-per-event masking as a deviation. The remaining work is grouped by outcome; optional cleanup is separated from project deliverables.
 
-### A. Resolve protocol differences
+### A. Model verification and experiments
 
-1. Decide how to handle the Google Doc’s 15% unseen-station holdout. The fixed event split does not provide it. Either add a separate fixed spatial-OOD evaluation set or limit the report’s generalization claim to unseen events.
-2. Decide whether to implement on-the-fly dynamic masking, as specified, or explicitly report the current fixed-per-event masking as a deviation.
+1. Train and evaluate STAR+baseline decoder, GCN+GNO, STAR+GNO, and STAR+GNO+auxiliary heads on the same origin-aligned velocity splits before comparing architectures. The baseline has been retrained for 5 epochs; the historical counts-derived and earliest-start results use different data timing. The existing regular STAR-only/STAR+GNO checkpoints fail to load, and the GNO-only checkpoint is absent.
+2. Produce the required comparison of time, spectral, and envelope losses. Cross-correlation, peak-amplitude, and arrival-time metrics are not required.
+3. Resolve auxiliary supervision scope. The training code currently applies auxiliary losses to all nodes by default; the Google Doc also describes prediction at the masked target, so the intended target set needs confirmation.
 
-### B. Model verification and experiments
+### B. Cleanup and deliverables
 
-3. Train and evaluate STAR+baseline decoder, GCN+GNO, STAR+GNO, and STAR+GNO+auxiliary heads on the same origin-aligned velocity splits before comparing architectures. The baseline has been retrained for 5 epochs; the historical counts-derived and earliest-start results use different data timing. The existing regular STAR-only/STAR+GNO checkpoints fail to load, and the GNO-only checkpoint is absent.
-4. Produce the required comparison of time, spectral, and envelope losses. Cross-correlation, peak-amplitude, and arrival-time metrics are not required.
-5. Resolve auxiliary supervision scope. The training code currently applies auxiliary losses to all nodes by default; the Google Doc also describes prediction at the masked target, so the intended target set needs confirmation.
-
-### C. Cleanup and deliverables
-
-6. Create the required Google Colab for Projects 1+2, with working setup, data/model use, evaluation, and documentation. The two existing notebooks cover processing and validation only.
-7. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
-8. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
+4. Create the required Google Colab for Projects 1+2, with working setup, data/model use, evaluation, and documentation. The two existing notebooks cover processing and validation only.
+5. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
+6. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
 
 ### Optional engineering improvements
 
