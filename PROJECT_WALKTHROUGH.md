@@ -33,9 +33,9 @@ The intended final submission is:
 - Fixed GNO integration through the shared encoder/decoder interface; single-graph and two-graph smoke tests are recorded.
 - Retrained the wrapped baseline for 20 epochs and evaluated all 121 test graphs using the original counts-derived processed data.
 - Verified baseline prediction/target alignment over the test split with batch size 2.
-- Trained the baseline for 5 epochs on the converted velocity data and evaluated all 121 velocity test graphs. `train.py` now defaults to 5 epochs; pass `--epochs` to choose another duration.
+- Trained the baseline for 5 epochs on origin-aligned velocity data and evaluated all 121 test graphs. `train.py` now defaults to 5 epochs; pass `--epochs` to choose another duration.
 
-Historical counts-derived baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
+Historical counts-derived, earliest-start baseline checkpoint: `trained_models/overfit_baseline_model.pth`. Test losses:
 
 | Metric | Mean ± standard deviation |
 |---|---:|
@@ -43,7 +43,7 @@ Historical counts-derived baseline checkpoint: `trained_models/overfit_baseline_
 | Spectral | 1.1276 ± 0.2912 |
 | Envelope | 0.2208 ± 0.1641 |
 
-Velocity-data baseline checkpoint: `trained_models/baseline_velocity_model.pth`. The best validation checkpoint from the 5-epoch run was tested on the converted test split:
+Legacy earliest-start velocity baseline checkpoint: `trained_models/baseline_velocity_model.pth`. Test losses:
 
 | Metric | Mean ± standard deviation |
 |---|---:|
@@ -51,15 +51,23 @@ Velocity-data baseline checkpoint: `trained_models/baseline_velocity_model.pth`.
 | Spectral | 1.1789 ± 0.3295 |
 | Envelope | 0.2025 ± 0.1566 |
 
+Origin-aligned velocity baseline checkpoint: `trained_models/baseline_velocity_origin_model.pth`. The best validation checkpoint from the 5-epoch run was tested on the origin-aligned test split:
+
+| Metric | Mean ± standard deviation |
+|---|---:|
+| Time | 0.1769 ± 0.1319 |
+| Spectral | 1.2381 ± 0.4174 |
+| Envelope | 0.2053 ± 0.1542 |
+
 ### Important caveats
 
 - The old `trained_models/seismic_baseline_model.pth` checkpoint is intentionally unsupported; use the newly trained wrapped checkpoint.
-- The historical baseline checkpoint and first set of losses above use normalized, counts-derived inputs. The separate velocity-data checkpoint and results above use the converted dataset.
+- The historical counts-derived baseline and legacy velocity baseline use earliest-start timing. Current canonical counts data and the new velocity baseline use origin-relative timing; the two timing versions are separate datasets and their results are not directly interchangeable.
 - The regular STAR-only and STAR+GNO checkpoints do not load with the current model code. The overfit STAR+GNO checkpoint does load, but is not a full-data result; no GNO-only checkpoint is present.
 - Processed graphs store one randomly selected masked station per event, and training reuses that mask every epoch. The Google Doc instead proposes on-the-fly dynamic masking.
 - The Google Doc proposes holding out 15% of physical station locations for spatial out-of-distribution testing. The checked-in splits are event-based; a coordinate-overlap check found 36 of 39 distinct test locations also occur in training.
 - The original `data_processing.py` path still filters raw counts without removing instrument response. Use the separate velocity-conversion workflow and its processed outputs for physical-unit experiments.
-- Alignment uses the earliest trace start as the shared reference, rather than the event origin suggested in the Google Doc.
+- Earlier datasets and checkpoints are retained as `*_earliest_start` snapshots (counts) and `*_velocity` outputs/checkpoint; current regenerated datasets use catalog origin time.
 - The raw-data builder and saved graphs have different `edge_attr` widths (3 versus 5). Current model paths do not use `edge_attr`, so this does not affect the baseline or require regenerating data.
 - The checked-in train/validation/test splits are the canonical datasets for experiments; reuse them rather than regenerating splits.
 - A focused `unittest` module covers the new orientation transform and preserving an existing target mask; there is no broad project test suite. The baseline batch-shape check was manual.
@@ -73,7 +81,7 @@ Velocity-data baseline checkpoint: `trained_models/baseline_velocity_model.pth`.
 1. Reads `raw_data/chunk2.csv` and `raw_data/chunk2.hdf5`.
 2. Keeps local earthquake traces with all three-component SNR thresholds met and at least five stations per event.
 3. Deduplicates station/source pairs and removes events whose station start times span more than 60 seconds.
-4. Aligns waveforms to the earliest station trace start.
+4. Aligns waveforms to each event's catalog origin time.
 5. Truncates or pads each aligned waveform to 6000 samples.
 6. Builds radius/KNN station graphs and edge attributes.
 7. Creates 70/15/15 event-level splits.
@@ -81,7 +89,7 @@ Velocity-data baseline checkpoint: `trained_models/baseline_velocity_model.pth`.
 
 The checked-in data contains 804 graphs: 562 train, 121 validation, and 121 test. These saved splits are the source of truth for experiments. Node counts are mostly 5–6; the largest observed graph has 9 nodes. Every graph is 6000 samples × 3 channels.
 
-The code uses the earliest station trace start as its alignment reference. The Google Doc describes aligning to the event origin or a catalog phase reference; confirm or document this difference. The 6000-sample window matches the project’s final dataset description.
+The current 6000-sample window starts at `source_origin_time` and covers the next 60 seconds at 100 Hz. Traces starting before the origin are cropped; traces starting after it are zero-padded. P/S picks are shifted onto the same timeline; the 21 S picks outside the window are marked unavailable and excluded from auxiliary S-arrival loss.
 
 ### Normalization and masking
 
@@ -102,18 +110,26 @@ STEAD's upstream README labels raw waveform amplitudes as counts and demonstrate
 
 `data_processing/convert_to_velocity.py` now converts the saved event splits from counts to ground velocity in m/s. It removes each station/channel response, handles rotated horizontal sensor axes using StationXML orientation, then detrends and applies the existing 0.5–20 Hz bandpass. Response metadata is obtained from EarthScope FDSN, with NOA EIDA as a fallback for the Greek stations.
 
-The conversion processed all 4,176 saved graph nodes across the same 804 events. It writes separate outputs so the original counts-derived files remain untouched:
+The initial conversion produced earliest-start outputs under the `velocity` tag. After switching the raw graph pipeline to origin-relative timing, the converter produced separate origin-aligned outputs under `velocity_origin`; both versions are retained. The origin-aligned conversion processed all 4,176 graph nodes across the same 804 events:
 
-- Raw converted graphs: `data/{train,val,test}_seismic_graphs_velocity.pt`
-- Normalized and masked model inputs: `data/{train,val,test}_seismic_graphs_velocity_processed.pt`
-- Response metadata cache and conversion manifest: `data/response_cache/` and `data/velocity_conversion_manifest.json`
+- Raw converted graphs: `data/{train,val,test}_seismic_graphs_velocity_origin.pt`
+- Normalized and masked model inputs: `data/{train,val,test}_seismic_graphs_velocity_origin_processed.pt`
+- Response metadata cache and conversion manifest: `data/response_cache/` and `data/velocity_origin_conversion_manifest.json`
 
-The original event-to-split assignments and each graph's previously selected masked node are preserved. `train.py` accepts `--train_data_path`, `--val_data_path`, and `--checkpoint_path`; use those options to train on the velocity outputs without overwriting the historical counts-based checkpoint.
+The original event-to-split assignments, station order, and each graph's previously selected masked node are preserved. Earlier counts graphs and processed inputs are kept with the `_earliest_start` suffix. `train.py` accepts `--train_data_path`, `--val_data_path`, and `--checkpoint_path`; use those options to train on the origin-aligned velocity outputs without overwriting earlier checkpoints.
 
-Run the conversion from the repository root with `python -m data_processing.convert_to_velocity`. To train the baseline on the converted data, use:
+To rebuild the origin-aligned counts graphs and their normalized inputs from the raw STEAD files, run these from the repository root:
 
 ```powershell
-python train.py --train_data_path data/train_seismic_graphs_velocity_processed.pt --val_data_path data/val_seismic_graphs_velocity_processed.pt --checkpoint_path trained_models/baseline_velocity_model.pth
+python data_processing\data_processing.py
+python data_processing\data_postprocessing.py
+```
+
+Then generate the origin-aligned velocity outputs and train the baseline:
+
+```powershell
+python -m data_processing.convert_to_velocity --output-tag velocity_origin
+python train.py --train_data_path data/train_seismic_graphs_velocity_origin_processed.pt --val_data_path data/val_seismic_graphs_velocity_origin_processed.pt --checkpoint_path trained_models/baseline_velocity_origin_model.pth
 ```
 
 `apply_node_masking` then:
@@ -222,19 +238,20 @@ The current baseline results are summarized in Section 2. The cross-correlation,
 |---|---|
 | STEAD local earthquake filtering and active-station filtering | Implemented: local earthquakes, SNR threshold, and at least five stations. Code uses `source_id`/`trace_name` rather than the document’s `event_id` terminology. |
 | Three-component 6000-sample, 100 Hz waveforms | Implemented in the checked-in data. |
-| Physical-unit conversion and signal preprocessing | Complete in the separate velocity-conversion workflow: all saved graph traces were converted to m/s using response metadata and the filtered outputs are available. The original raw-count preprocessing path remains unchanged. |
+| Physical-unit conversion and signal preprocessing | Complete in the separate velocity-conversion workflow: origin-aligned graph traces were converted to m/s using response metadata. The original raw-count preprocessing path remains available. |
+| Event-relative waveform timing | Implemented: sample zero is `source_origin_time`; traces are cropped or padded onto the 60-second event-origin window, with P/S labels shifted to match. |
 | Graph nodes with lat/lon/elevation or 3D coordinates | Implemented with ECEF 3D coordinates. |
 | Dense graph / nearest neighbors or radius topology | `build_event_edges` applies a 200 km radius and caps each node at 6 neighbors. Sampled 5–6-node graphs are complete; verify the full dataset and intended policy against the project specification. |
 | Event split and unseen-station test | The event split exists. The proposed 15% station-location holdout is not implemented; most test locations also appear in training. |
 | Dynamic masking | One random target is stored per event during preprocessing; training does not resample the target each epoch. |
 | Per-graph waveform and position normalization | Implemented in `normalize_event_graph`. |
-| Edge and P/S linear scaling | P/S arrivals are divided by 6000. Edge features are scaled when the stored schema has at least five columns; current models do not use them. |
+| Edge and P/S linear scaling | Finite P/S arrivals are divided by 6000; out-of-window phase picks are marked missing. Edge features are scaled when the stored schema has at least five columns; current models do not use them. |
 | Back-azimuth sine/cosine decomposition | Implemented. |
 | GCN encoder + basic decoder baseline | GCN and a conv upsampling decoder are implemented, rather than the document's fully linear decoder. |
 | STAR encoder and GNO decoder | STAR is adapted and GNO is implemented; GNO argument dispatch is fixed, and single/batched smoke tests pass. Full-data current-code comparisons remain outstanding. |
 | P/S/back-azimuth auxiliary heads | Implemented in `SeismicGNN`; the auxiliary model has not been evaluated, and training currently supervises all nodes by default. |
 | Smooth-L1 + log-STFT + envelope loss | Implemented. |
-| Decomposed reported metrics | Historical counts-derived and new velocity-data baseline losses are recorded. No controlled multi-architecture comparison has been evaluated yet. |
+| Decomposed reported metrics | Historical counts-derived, legacy earliest-start velocity, and current origin-aligned velocity baseline losses are recorded. No controlled multi-architecture comparison has been evaluated yet. |
 | Ablation study | No verified completed ablation results are available. |
 | Blog post and reproducible Colab | Required final deliverables remain outstanding. Existing notebooks are exploratory data-processing/validation notebooks, not an end-to-end Colab for Projects 1+2. |
 
@@ -246,19 +263,18 @@ The baseline checkpoint and GNO interface blockers are closed. The remaining ite
 
 1. Decide how to handle the Google Doc’s 15% unseen-station holdout. The fixed event split does not provide it. Either add a separate fixed spatial-OOD evaluation set or limit the report’s generalization claim to unseen events.
 2. Decide whether to implement on-the-fly dynamic masking, as specified, or explicitly report the current fixed-per-event masking as a deviation.
-3. Confirm whether earliest-trace-start alignment is acceptable or whether waveforms should align to the catalog event origin.
 
 ### B. Model verification and experiments
 
-4. Train and evaluate STAR+baseline decoder, GCN+GNO, STAR+GNO, and STAR+GNO+auxiliary heads on the same velocity-data event splits before comparing architectures. The baseline has been retrained for 5 epochs; the historical 20-epoch results are counts-derived and should not be compared as if trained on velocity data. The existing regular STAR-only/STAR+GNO checkpoints fail to load, and the GNO-only checkpoint is absent.
-5. Produce the required comparison of time, spectral, and envelope losses. Cross-correlation, peak-amplitude, and arrival-time metrics are not required.
-6. Resolve auxiliary supervision scope. The training code currently applies auxiliary losses to all nodes by default; the Google Doc also describes prediction at the masked target, so the intended target set needs confirmation.
+3. Train and evaluate STAR+baseline decoder, GCN+GNO, STAR+GNO, and STAR+GNO+auxiliary heads on the same origin-aligned velocity splits before comparing architectures. The baseline has been retrained for 5 epochs; the historical counts-derived and earliest-start results use different data timing. The existing regular STAR-only/STAR+GNO checkpoints fail to load, and the GNO-only checkpoint is absent.
+4. Produce the required comparison of time, spectral, and envelope losses. Cross-correlation, peak-amplitude, and arrival-time metrics are not required.
+5. Resolve auxiliary supervision scope. The training code currently applies auxiliary losses to all nodes by default; the Google Doc also describes prediction at the masked target, so the intended target set needs confirmation.
 
 ### C. Cleanup and deliverables
 
-7. Create the required Google Colab for Projects 1+2, with working setup, data/model use, evaluation, and documentation. The two existing notebooks cover processing and validation only.
-8. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
-9. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
+6. Create the required Google Colab for Projects 1+2, with working setup, data/model use, evaluation, and documentation. The two existing notebooks cover processing and validation only.
+7. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
+8. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
 
 ### Optional engineering improvements
 

@@ -43,46 +43,80 @@ def process_stead_trace(hdf5_file, trace_name):
     
     return np.stack([tr.data for tr in stream], axis=-1)  # (6000, 3)
 
+def align_waveforms_to_reference(
+    waves, start_offsets_seconds, window_samples=6000, sample_rate_hz=100.0
+):
+    if len(waves) != len(start_offsets_seconds):
+        raise ValueError("Each waveform must have a corresponding start offset")
+    if not waves:
+        raise ValueError("At least one waveform is required")
+
+    first_wave = np.asarray(waves[0])
+    if first_wave.ndim != 2:
+        raise ValueError("Waveforms must have shape (samples, channels)")
+    channels = first_wave.shape[1]
+    aligned = np.zeros(
+        (len(waves), window_samples, channels),
+        dtype=np.float32,
+    )
+
+    for index, (wave, offset_seconds) in enumerate(
+        zip(waves, start_offsets_seconds)
+    ):
+        wave = np.asarray(wave)
+        if wave.ndim != 2 or wave.shape[1] != channels:
+            raise ValueError("All waveforms must have the same channel count")
+        if not np.isfinite(offset_seconds):
+            raise ValueError("Waveform start offsets must be finite")
+
+        start_sample = int(round(float(offset_seconds) * sample_rate_hz))
+        source_start = max(0, -start_sample)
+        destination_start = max(0, start_sample)
+        copy_samples = min(
+            wave.shape[0] - source_start,
+            window_samples - destination_start,
+        )
+        if copy_samples > 0:
+            aligned[index, destination_start : destination_start + copy_samples] = (
+                wave[source_start : source_start + copy_samples]
+            )
+
+    return aligned
+
 def align_processed_waves(row):
     processed_waves = row["processed_waves"]
-    relative_times = row["relative_time"]
+    offsets_seconds = [
+        offset.total_seconds() for offset in row["time_offsets_from_origin"]
+    ]
+    return list(
+        align_waveforms_to_reference(processed_waves, offsets_seconds)
+    )
 
-    # Align processed_waves based on relative_times
-    sample_rate_hz = 100.0
-    ref_time = min(relative_times)
-
-    # Shift each waveform by its relative delay in samples.
-    # The earliest event (relative_time == 0) stays at the start of the aligned array.
-    max_shift = int(round((max(relative_times) - ref_time).total_seconds() * sample_rate_hz))
-    aligned_waves = []
-
-    for wave, rel_t in zip(processed_waves, relative_times):
-        shift = int(round((rel_t - ref_time).total_seconds() * sample_rate_hz))
-        aligned_wave = np.zeros((wave.shape[0] + max_shift, wave.shape[1]), dtype=wave.dtype)
-        aligned_wave[shift:shift + wave.shape[0]] = wave
-        aligned_waves.append(aligned_wave)
-
-    return aligned_waves
-
-def align_arrival_times(row, sample_rate_hz=100.0):
+def align_arrival_times(
+    row, sample_rate_hz=100.0, window_samples=6000
+):
     # Convert inputs to numpy arrays to handle scalars, lists, or Series
     p_arrival = np.array(row["p_arrival_sample"], dtype=float)
     s_arrival = np.array(row["s_arrival_sample"], dtype=float)
-    relative_time = np.array([time.total_seconds() for time in row["relative_time"]], dtype=float)
+    offsets_seconds = np.array(
+        [offset.total_seconds() for offset in row["time_offsets_from_origin"]],
+        dtype=float,
+    )
 
-    # 1. Convert relative time offset (seconds) into integer sample count shift
-    sample_shift = np.round(relative_time * sample_rate_hz)
+    sample_shift = np.round(offsets_seconds * sample_rate_hz)
 
-    # 2. Shift arrival sample indices to the aligned global t_0 timeline
     p_aligned = p_arrival + sample_shift
     s_aligned = s_arrival + sample_shift
 
-    # 3. Preserve NaNs for missing phase picks, otherwise cast to int
     row["p_arrival_aligned"] = np.where(
-        np.isnan(p_arrival), np.nan, np.round(p_aligned)
+        np.isfinite(p_aligned) & (p_aligned >= 0) & (p_aligned < window_samples),
+        np.round(p_aligned),
+        np.nan,
     )
     row["s_arrival_aligned"] = np.where(
-        np.isnan(s_arrival), np.nan, np.round(s_aligned)
+        np.isfinite(s_aligned) & (s_aligned >= 0) & (s_aligned < window_samples),
+        np.round(s_aligned),
+        np.nan,
     )
 
     return row

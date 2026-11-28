@@ -14,6 +14,7 @@ from obspy.clients.fdsn.header import FDSNException
 from tqdm import tqdm
 
 from data_processing.data_utils import (
+    align_waveforms_to_reference,
     apply_node_masking,
     geodetic_to_ecef,
     normalize_event_graph,
@@ -37,6 +38,7 @@ CSV_COLUMNS = (
     "receiver_code",
     "receiver_type",
     "trace_start_time",
+    "source_origin_time",
     "receiver_latitude",
     "receiver_longitude",
     "receiver_elevation_m",
@@ -229,6 +231,9 @@ def _load_trace_rows(csv_path, source_ids):
     rows["trace_start_time"] = pd.to_datetime(
         rows["trace_start_time"], format="mixed"
     )
+    rows["source_origin_time"] = pd.to_datetime(
+        rows["source_origin_time"], format="mixed"
+    )
     rows["ecef"] = rows.apply(
         lambda row: geodetic_to_ecef(
             row["receiver_latitude"],
@@ -343,28 +348,21 @@ def _get_inventory(group_key, rows, cache_dir):
 
 
 def _align_event_waves(waves, rows):
-    starts = [
-        pd.to_datetime(row["trace_start_time"], format="mixed")
-        for row in rows
-    ]
-    reference = min(starts)
-    shifts = [
-        int(round((start - reference).total_seconds() * SAMPLE_RATE_HZ))
-        for start in starts
-    ]
-    max_shift = max(shifts, default=0)
-    aligned = np.zeros(
-        (len(waves), WINDOW_SAMPLES, 3),
-        dtype=np.float32,
+    offsets_seconds = []
+    origin_times = []
+    for row in rows:
+        start = pd.to_datetime(row["trace_start_time"], format="mixed")
+        origin = pd.to_datetime(row["source_origin_time"], format="mixed")
+        origin_times.append(origin)
+        offsets_seconds.append((start - origin).total_seconds())
+    if not origin_times or any(origin != origin_times[0] for origin in origin_times):
+        raise ValueError("An event must have one consistent source origin time")
+    return align_waveforms_to_reference(
+        waves,
+        offsets_seconds,
+        window_samples=WINDOW_SAMPLES,
+        sample_rate_hz=SAMPLE_RATE_HZ,
     )
-    for index, (wave, shift) in enumerate(zip(waves, shifts)):
-        padded = np.zeros(
-            (wave.shape[0] + max_shift, wave.shape[1]),
-            dtype=np.float32,
-        )
-        padded[shift : shift + wave.shape[0]] = wave
-        aligned[index] = padded[:WINDOW_SAMPLES]
-    return aligned
 
 
 def _output_paths(output_tag):
@@ -526,6 +524,7 @@ def convert_saved_splits(
             "response_prefilter_hz": list(RESPONSE_PREFILTER_HZ),
             "bandpass_hz": [0.5, 20.0],
             "sample_rate_hz": SAMPLE_RATE_HZ,
+            "time_reference": "source_origin_time",
             "event_splits_preserved": True,
             "processed_masks_preserved": True,
             "graph_count": sum(graph_counts.values()),

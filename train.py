@@ -33,6 +33,13 @@ def _align_target_to_pred(target, pred, batch):
     return target
 
 
+def _masked_finite_mse(pred, target, mask):
+    valid_mask = mask & torch.isfinite(target)
+    if not valid_mask.any():
+        return pred.sum() * 0.0
+    return F.mse_loss(pred[valid_mask], target[valid_mask])
+
+
 def _compute_batch_loss(pred, batch, criterion, is_aux_model=False):
     true_waveforms = batch.y
 
@@ -49,13 +56,14 @@ def _compute_batch_loss(pred, batch, criterion, is_aux_model=False):
         )
         if obs_mask.shape != pred["p_arrival"].shape and obs_mask.numel() == pred["p_arrival"].numel():
             obs_mask = obs_mask.reshape_as(pred["p_arrival"])
+        obs_mask = obs_mask.bool()
 
         p_target = batch.y_p_arrival_norm.reshape_as(pred["p_arrival"])
         s_target = batch.y_s_arrival_norm.reshape_as(pred["s_arrival"])
         baz_target = batch.y_baz_norm.reshape_as(pred["baz"])
 
-        loss_p = F.mse_loss(pred["p_arrival"][obs_mask], p_target[obs_mask])
-        loss_s = F.mse_loss(pred["s_arrival"][obs_mask], s_target[obs_mask])
+        loss_p = _masked_finite_mse(pred["p_arrival"], p_target, obs_mask)
+        loss_s = _masked_finite_mse(pred["s_arrival"], s_target, obs_mask)
         loss_baz = F.mse_loss(pred["baz"][obs_mask], baz_target[obs_mask])
 
         lambda_p, lambda_s, lambda_baz = 0.5, 0.5, 0.2

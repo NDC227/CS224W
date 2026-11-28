@@ -5,11 +5,36 @@ import re
 import torch
 from tqdm import tqdm
 import random
+from pathlib import Path
 
 from data_utils import *
 
 file_name = "raw_data/chunk2.hdf5"
 csv_file = "raw_data/chunk2.csv"
+split_names = ("train", "val", "test")
+split_paths = {
+    split: Path(f"data/{split}_seismic_graphs.pt") for split in split_names
+}
+existing_split_ids = None
+existing_positions = {}
+present_split_paths = [path.exists() for path in split_paths.values()]
+if any(present_split_paths) and not all(present_split_paths):
+    raise FileNotFoundError("Cannot preserve splits: one or more saved split files are missing")
+if all(present_split_paths):
+    existing_split_ids = {}
+    seen_ids = set()
+    for split, path in split_paths.items():
+        graphs = torch.load(path, map_location="cpu", weights_only=False)
+        split_ids = set()
+        for graph in graphs:
+            source_id = str(graph.source_id)
+            if source_id in seen_ids:
+                raise ValueError(f"Event {source_id} appears in multiple saved splits")
+            seen_ids.add(source_id)
+            split_ids.add(source_id)
+            existing_positions[source_id] = graph.pos.clone()
+        existing_split_ids[split] = split_ids
+        del graphs
 
 # Load index metadata
 df = pd.read_csv(csv_file)
@@ -30,6 +55,28 @@ filtered_df_eq = df_eq[df_eq["source_id"].isin(valid_events)]
 
 # Convert trace_start_times into dates using strptime
 filtered_df_eq["trace_start_time"] = pd.to_datetime(filtered_df_eq["trace_start_time"], format='mixed')
+filtered_df_eq["source_origin_time"] = pd.to_datetime(
+    filtered_df_eq["source_origin_time"], format="mixed"
+)
+
+grouped_filtered_df_eq = filtered_df_eq.groupby("source_id").agg(list)
+
+def valid_time_span(times, max_span_sec=60):
+    return (max(times) - min(times)).total_seconds() <= max_span_sec
+
+valid_events_mask = grouped_filtered_df_eq["trace_start_time"].apply(valid_time_span)
+grouped_filtered_df_eq = grouped_filtered_df_eq[valid_events_mask].copy()
+eligible_event_ids = {str(event_id) for event_id in grouped_filtered_df_eq.index}
+
+if existing_split_ids is not None:
+    saved_event_ids = set.union(*existing_split_ids.values())
+    if eligible_event_ids != saved_event_ids:
+        missing = sorted(saved_event_ids - eligible_event_ids)
+        new = sorted(eligible_event_ids - saved_event_ids)
+        raise ValueError(
+            "Origin-time regeneration would change saved event membership; "
+            f"missing={missing[:10]}, new={new[:10]}"
+        )
 
 def process_row_coords(row):
     return geodetic_to_ecef(
@@ -37,6 +84,11 @@ def process_row_coords(row):
         lon=row["receiver_longitude"],
         elevation_m=row["receiver_elevation_m"]
     )
+
+# Keep the canonical saved event set when rebuilding the graphs.
+filtered_df_eq = filtered_df_eq[
+    filtered_df_eq["source_id"].astype(str).isin(eligible_event_ids)
+].copy()
 
 # Assign 3D coordinate vector [x, y, z] to a new column
 filtered_df_eq["station_coords_ecef"] = filtered_df_eq.apply(process_row_coords, axis=1)
@@ -55,36 +107,20 @@ filtered_df_eq["processed_waves"] = processed_waves
 
 grouped_filtered_df_eq = filtered_df_eq.groupby("source_id").agg(list)
 
-def valid_time_span(times, max_span_sec=60):
-    return (max(times) - min(times)).total_seconds() <= max_span_sec
+def offsets_from_origin(row):
+    origin_times = row["source_origin_time"]
+    origin_time = origin_times[0]
+    if pd.isna(origin_time) or any(value != origin_time for value in origin_times):
+        raise ValueError(f"Event {row.name} has missing or inconsistent origin times")
+    return [start_time - origin_time for start_time in row["trace_start_time"]]
 
-valid_events_mask = grouped_filtered_df_eq["trace_start_time"].apply(valid_time_span)
-grouped_clean = grouped_filtered_df_eq[valid_events_mask].copy()
-grouped_filtered_df_eq = grouped_clean
+grouped_filtered_df_eq["time_offsets_from_origin"] = grouped_filtered_df_eq.apply(
+    offsets_from_origin, axis=1
+)
 
-min_start_times = []
-for i, row in grouped_filtered_df_eq.iterrows():
-    min_start_time = min(row["trace_start_time"])
-    min_start_times.append(min_start_time)
-grouped_filtered_df_eq["min_start_time"] = min_start_times
-
-relative_times = []
-for i, row in grouped_filtered_df_eq.iterrows():
-    relative_time_i = []
-    for start_time in row["trace_start_time"]:
-        relative_time_i.append(start_time - row["min_start_time"])
-    relative_times.append(relative_time_i)
-grouped_filtered_df_eq["relative_time"] = relative_times
-
-# Within each row, align the processed_waves according to the relative_time.
-# The processed_wave correpsonding to relative time 0 should not change.
-# All other waves should be shifted in time accordingly
-# processed_waves is at 100 Hz
+# Align each trace so sample zero is the catalog event origin.
 
 grouped_filtered_df_eq["aligned_waves"] = grouped_filtered_df_eq.apply(align_processed_waves, axis=1)
-
-# Limit aligned_waves to be 6000 samples long
-grouped_filtered_df_eq["aligned_waves"] = grouped_filtered_df_eq["aligned_waves"].apply(lambda x: np.asarray(x)[:, :6000, :])
 
 # Align p/s arrival times
 grouped_filtered_df_eq = grouped_filtered_df_eq.apply(align_arrival_times, axis=1)
@@ -106,22 +142,28 @@ grouped_filtered_df_eq["edge_index"]
 
 # Convert all valid events into a list of PyG Data objects
 pyg_dataset = [row_to_pyg_data(row, aux_targets=True) for _, row in grouped_filtered_df_eq.iterrows()]
+num_events = len(pyg_dataset)
 
-# 1. Extract all unique event IDs from the PyG dataset
-unique_events = list(set([data.source_id for data in pyg_dataset]))
-
-# 2. Shuffle event IDs deterministically
-random.seed(42)
-random.shuffle(unique_events)
-
-# 3. Calculate split index boundaries (70% train, 15% val, 15% test)
-num_events = len(unique_events)
-train_cutoff = int(0.70 * num_events)
-val_cutoff = int(0.85 * num_events)
-
-train_event_ids = set(unique_events[:train_cutoff])
-val_event_ids = set(unique_events[train_cutoff:val_cutoff])
-test_event_ids = set(unique_events[val_cutoff:])
+if existing_split_ids is not None:
+    for graph in pyg_dataset:
+        source_id = str(graph.source_id)
+        if not torch.equal(graph.pos, existing_positions[source_id]):
+            raise ValueError(
+                f"Station order changed for event {source_id}; refusing to reuse its mask"
+            )
+    train_event_ids = existing_split_ids["train"]
+    val_event_ids = existing_split_ids["val"]
+    test_event_ids = existing_split_ids["test"]
+else:
+    unique_events = list(set([data.source_id for data in pyg_dataset]))
+    random.seed(42)
+    random.shuffle(unique_events)
+    num_events = len(unique_events)
+    train_cutoff = int(0.70 * num_events)
+    val_cutoff = int(0.85 * num_events)
+    train_event_ids = set(unique_events[:train_cutoff])
+    val_event_ids = set(unique_events[train_cutoff:val_cutoff])
+    test_event_ids = set(unique_events[val_cutoff:])
 
 # 4. Filter the PyG Data objects into their respective splits
 train_dataset = [d for d in pyg_dataset if d.source_id in train_event_ids]
