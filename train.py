@@ -8,7 +8,7 @@ from torch.optim import Adam
 from tqdm import tqdm
 
 # Import architectures and custom loss function
-from utils import build_model
+from utils import build_model, plot_loss_curves
 from loss_functions.reconstruction_loss import ReconstructionLoss
 
 def _get_target_indices(mask_channel):
@@ -135,9 +135,9 @@ def evaluate(model, loader, criterion, device, is_aux_model=False):
             # print("shapes", pred.shape, true_targets.shape)
             time_loss, freq_loss, env_loss = criterion.calc_loss_components(pred, true_targets)
 
-            total_time_loss += time_loss.item()
-            total_freq_loss += freq_loss.item()
-            total_env_loss += env_loss.item()
+            total_time_loss += time_loss.item() * len(batch)
+            total_freq_loss += freq_loss.item() * len(batch)
+            total_env_loss += env_loss.item() * len(batch)
 
     return total_time_loss / len(loader.dataset), total_freq_loss / len(loader.dataset), total_env_loss / len(loader.dataset)
 
@@ -193,24 +193,45 @@ def main():
         Path(model_save_path).parent.mkdir(parents=True, exist_ok=True)
     
     optimizer = Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
+    scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-5)
     # scheduler = ReduceLROnPlateau(
     #     optimizer, mode="min", factor=0.5, patience=5, min_lr=1e-6
     # )
     criterion = ReconstructionLoss(time_weight=1.0,
-                                   spectral_weight=0.5,
+                                   spectral_weight=0.1,
                                    envelope_weight=1.0,
                                    n_fft=256,
                                    hop_length=64)
+
+    criterion_2 = ReconstructionLoss(time_weight=1.0,
+                                       spectral_weight=0.01,
+                                       envelope_weight=1.0,
+                                       n_fft=256,
+                                       hop_length=64)
     
+    # 3. Training Loop
+    history = {
+        "train_loss": [],
+        "val_time_loss": [],
+        "val_freq_loss": [],
+        "val_env_loss": [],
+    }
+
     # 3. Training Loop
     best_val_loss = float('inf')
     for epoch in range(1, args.epochs + 1):
+        if epoch == args.epochs // 4:
+            criterion = criterion_2
         train_loss = train_epoch(model, train_loader, optimizer, criterion, device, is_aux_model=is_aux_model)
         time_loss, freq_loss, env_loss = evaluate(model, val_loader, criterion, device, is_aux_model=is_aux_model)
         val_loss = sum([time_loss, freq_loss, env_loss])
 
-        scheduler.step() # For CosineAnnealingLR
+        history["train_loss"].append(train_loss)
+        history["val_time_loss"].append(time_loss)
+        history["val_freq_loss"].append(freq_loss)
+        history["val_env_loss"].append(env_loss)
+
+        scheduler.step()
         # current_lr = scheduler.get_last_lr()[0]
         # print(current_lr)
 
@@ -223,6 +244,9 @@ Val Time Loss: {time_loss:.6f} | Val Freq Loss: {freq_loss:.6f} | Val Env Loss: 
             best_val_loss = val_loss
             torch.save(model.state_dict(), model_save_path)
             print(f"  --> Saved new best checkpoint to {model_save_path}")
+
+    plot_path = Path(model_save_path).with_suffix(".png")
+    plot_loss_curves(history, plot_path)
 
 # python train.py --model_type baseline --epochs 20 --lr 1e-3
 # python train.py --model_type star_only --epochs 200 --lr 1e-3 --weight_decay 0.0 --batch_size 2

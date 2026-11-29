@@ -119,6 +119,7 @@ def visualize_reconstruction():
     plt.show()
 
 
+# python visualize_reconstruction.py --model_type baseline --model_path trained_models/baseline_velocity_origin_model.pth --sample_idx 0
 # python visualize_reconstruction.py --model_type baseline --model_path trained_models/baseline_model.pth --sample_idx 0
 # python visualize_reconstruction.py --model_type baseline --model_path trained_models/overfit_baseline_model.pth --sample_idx 0 --test_data_path data/train_seismic_graphs_processed.pt
 # python visualize_reconstruction.py --model_type star_only --model_path trained_models/star_only_model.pth --sample_idx 0

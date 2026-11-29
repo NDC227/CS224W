@@ -1,4 +1,6 @@
 import torch
+import matplotlib.pyplot as plt
+from pathlib import Path
 from models.baseline_model import (
     BaselineEncoder,
     BaselineConvDecoder
@@ -98,3 +100,41 @@ def build_model(args, time_steps, in_channels, hidden_dim, pos_dim, device):
     print("total num params", sum(p.numel() for p in model.parameters()))
 
     return model, save_path, is_aux_model
+
+def plot_loss_curves(history, output_path):
+    """Plots training loss and the three validation loss components side by side."""
+    epochs = range(1, len(history["train_loss"]) + 1)
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharex=True)
+
+    # Panel 1: Train vs. Total Validation Loss
+    val_total = [
+        t + f + e
+        for t, f, e in zip(
+            history["val_time_loss"],
+            history["val_freq_loss"],
+            history["val_env_loss"],
+        )
+    ]
+    axes[0].plot(epochs, history["train_loss"], label="Train Loss", linewidth=1.8)
+    axes[0].plot(epochs, val_total, label="Val Loss (Time + Freq + Env)", linewidth=1.8)
+    axes[0].set_title("Train vs. Validation Loss")
+    axes[0].set_xlabel("Epoch")
+    axes[0].set_ylabel("Loss")
+    axes[0].legend()
+    axes[0].grid(True, linestyle=":", alpha=0.6)
+
+    # Panel 2: Validation Loss Components
+    axes[1].plot(epochs, history["val_time_loss"], label="Val Time Loss", linewidth=1.8)
+    axes[1].plot(epochs, history["val_freq_loss"], label="Val Freq Loss", linewidth=1.8)
+    axes[1].plot(epochs, history["val_env_loss"], label="Val Env Loss", linewidth=1.8)
+    axes[1].set_title("Validation Loss Components")
+    axes[1].set_xlabel("Epoch")
+    axes[1].set_ylabel("Component Loss")
+    axes[1].legend()
+    axes[1].grid(True, linestyle=":", alpha=0.6)
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=300)
+    plt.close(fig)
+    print(f"Saved loss curves to {output_path}")
