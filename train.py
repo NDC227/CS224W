@@ -124,6 +124,9 @@ def evaluate(model, loader, criterion, device, is_aux_model=False):
                 batch.x, batch.pos, batch.edge_index, batch.mask_channel, batch=batch.batch
             )
 
+            if is_aux_model:
+                pred = pred["waveform"]
+
             true_targets = batch.y.view(pred.shape)
             if pred.ndim == 2:
                 pred = pred.unsqueeze(0)
