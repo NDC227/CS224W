@@ -21,9 +21,11 @@ python -m pip install -e .
 
 ## End-to-end Google Colab
 
-Open [PROJECTS_1_2_COLAB.ipynb](./PROJECTS_1_2_COLAB.ipynb) in Google Colab for the
-documented end-to-end workflow: environment setup, loading processed data from
-Google Drive, baseline training, test-set evaluation, and waveform visualization.
+Open [PROJECTS_1_2_COLAB.ipynb](./PROJECTS_1_2_COLAB.ipynb) in Google Colab for
+the end-to-end workflow. It runs with the bundled real-data demo splits without
+Drive or manual uploads, then trains the baseline, evaluates held-out demo events,
+and visualizes a reconstruction.
 [Launch the notebook in Colab](https://colab.research.google.com/github/NDC227/CS224W/blob/main/PROJECTS_1_2_COLAB.ipynb).
-The data and checkpoints are excluded from Git; the notebook explains which
-processed split files to place in Drive.
+The bundled demo is intentionally small; the full processed splits and checkpoints
+remain excluded from Git. The notebook documents how to use full splits for final
+experiments.
