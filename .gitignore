@@ -13,4 +13,4 @@ trained_models/*
 
 *.png
 **/*.ipynb
-!PROJECTS_1_2_COLAB.ipynb
+!CS224W_FINAL_DELIVERABLE_COLAB.ipynb

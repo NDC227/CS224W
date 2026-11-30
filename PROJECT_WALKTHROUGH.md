@@ -253,7 +253,7 @@ The current baseline results are summarized in Section 2. The cross-correlation,
 | Smooth-L1 + log-STFT + envelope loss | Implemented. |
 | Decomposed reported metrics | Historical counts-derived, legacy earliest-start velocity, and current origin-aligned velocity baseline losses are recorded. No controlled multi-architecture comparison has been evaluated yet. |
 | Ablation study | No verified completed ablation results are available. |
-| Blog post and reproducible Colab | The end-to-end Colab workflow is documented in `PROJECTS_1_2_COLAB.ipynb`. Existing notebooks remain exploratory data-processing/validation notebooks. The private blog draft and Medium account name remain outstanding. |
+| Blog post and reproducible Colab | The end-to-end Colab workflow is documented in `CS224W_FINAL_DELIVERABLE_COLAB.ipynb`. Existing notebooks remain exploratory data-processing/validation notebooks. The private blog draft and Medium account name remain outstanding. |
 
 ## 8. Remaining Work
 
