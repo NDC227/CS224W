@@ -13,3 +13,4 @@ trained_models/*
 
 *.png
 **/*.ipynb
+!PROJECTS_1_2_COLAB.ipynb
