@@ -198,13 +198,13 @@ def main():
     #     optimizer, mode="min", factor=0.5, patience=5, min_lr=1e-6
     # )
     criterion = ReconstructionLoss(time_weight=1.0,
-                                   spectral_weight=0.1,
+                                   spectral_weight=0.2,
                                    envelope_weight=1.0,
                                    n_fft=256,
                                    hop_length=64)
 
     criterion_2 = ReconstructionLoss(time_weight=1.0,
-                                       spectral_weight=0.01,
+                                       spectral_weight=0.02,
                                        envelope_weight=1.0,
                                        n_fft=256,
                                        hop_length=64)
@@ -220,8 +220,8 @@ def main():
     # 3. Training Loop
     best_val_loss = float('inf')
     for epoch in range(1, args.epochs + 1):
-        if epoch == args.epochs // 4:
-            criterion = criterion_2
+        if epoch == args.epochs // 2:
+            criterion = criterion
         train_loss = train_epoch(model, train_loader, optimizer, criterion, device, is_aux_model=is_aux_model)
         time_loss, freq_loss, env_loss = evaluate(model, val_loader, criterion, device, is_aux_model=is_aux_model)
         val_loss = sum([time_loss, freq_loss, env_loss])

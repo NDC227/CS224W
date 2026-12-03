@@ -12,4 +12,11 @@ trained_models/*
 !trained_models/.gitkeep
 
 *.png
+!train_graphs/*
 **/*.ipynb
+
+!trained_models/baseline_model.pth
+!trained_models/star_only_model.pth
+!trained_models/star_gno_model.pth
+!trained_models/star_gno_aux_model.pth
+
