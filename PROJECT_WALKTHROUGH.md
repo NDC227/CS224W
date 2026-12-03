@@ -253,7 +253,7 @@ The current baseline results are summarized in Section 2. The cross-correlation,
 | Smooth-L1 + log-STFT + envelope loss | Implemented. |
 | Decomposed reported metrics | Historical counts-derived, legacy earliest-start velocity, and current origin-aligned velocity baseline losses are recorded. No controlled multi-architecture comparison has been evaluated yet. |
 | Ablation study | No verified completed ablation results are available. |
-| Blog post and reproducible Colab | Required final deliverables remain outstanding. Existing notebooks are exploratory data-processing/validation notebooks, not an end-to-end Colab for Projects 1+2. |
+| Blog post and reproducible Colab | The end-to-end Colab workflow is documented in `CS224W_FINAL_DELIVERABLE_COLAB.ipynb`. Existing notebooks remain exploratory data-processing/validation notebooks. The private blog draft and Medium account name remain outstanding. |
 
 ## 8. Remaining Work
 
@@ -267,9 +267,8 @@ The timing and masking choices are settled for the initial report: use the saved
 
 ### B. Cleanup and deliverables
 
-4. Create the required Google Colab for Projects 1+2, with working setup, data/model use, evaluation, and documentation. The two existing notebooks cover processing and validation only.
-5. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
-6. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
+4. Complete the private blog draft and provide the Medium account name. Include motivation, dataset/preprocessing, model choices, actual comparison results, visualizations, code snippets, citations, and a Colab link.
+5. Add figures that make the results clear; train/validation/test curves are useful but not a separately stated requirement.
 
 ### Optional engineering improvements
 

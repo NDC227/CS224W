@@ -20,3 +20,5 @@ trained_models/*
 !trained_models/star_gno_model.pth
 !trained_models/star_gno_aux_model.pth
 
+**/*.ipynb
+!CS224W_FINAL_DELIVERABLE_COLAB.ipynb
